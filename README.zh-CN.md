@@ -6,15 +6,9 @@ macOS 原生 Codex 会话管理工具，按项目文件夹整理历史，并可�
 
 [English](README.md) · [贡献指南](CONTRIBUTING.md) · [更新记录](CHANGELOG.md) · [安全与隐私](SECURITY.md)
 
-![版本](https://img.shields.io/badge/version-0.0.1-blue) ![macOS](https://img.shields.io/badge/macOS-14%2B-000000?logo=apple&logoColor=white) ![Swift](https://img.shields.io/badge/Swift-6.0-orange?logo=swift&logoColor=white) ![许可证](https://img.shields.io/badge/license-MIT-green)
+![CI](https://github.com/gooplexsle/SessioX/actions/workflows/ci.yml/badge.svg) ![最新版本](https://img.shields.io/github/v/release/gooplexsle/SessioX) ![GitHub 下载量](https://img.shields.io/github/downloads/gooplexsle/SessioX/total) ![GitHub Stars](https://img.shields.io/github/stars/gooplexsle/SessioX?style=social) ![macOS](https://img.shields.io/badge/macOS-14%2B-000000?logo=apple&logoColor=white) ![Swift](https://img.shields.io/badge/Swift-6.0-orange?logo=swift&logoColor=white) ![许可证](https://img.shields.io/badge/license-MIT-green)
 
-版本 **0.0.1（构建 1）**。应用目前使用中文界面。[CI 工作流](.github/workflows/ci.yml) · [打包工作流](.github/workflows/build-packages.yml)
-
-<!-- 仓库公开后，将 OWNER/REPO 替换为已确认的 GitHub 仓库路径，并确认启用相应的 CI 和发布流程后，再展示动态徽章：
-[![CI](https://github.com/OWNER/REPO/actions/workflows/ci.yml/badge.svg)](https://github.com/OWNER/REPO/actions/workflows/ci.yml)
-[![GitHub Stars](https://img.shields.io/github/stars/OWNER/REPO?style=social)](https://github.com/OWNER/REPO/stargazers)
-[![GitHub 下载量](https://img.shields.io/github/downloads/OWNER/REPO/total)](https://github.com/OWNER/REPO/releases)
--->
+版本 **0.0.1（构建 1）**。应用界面目前仅支持简体中文，暂不支持英文。[发行版](https://github.com/gooplexsle/SessioX/releases/latest) · [CI 工作流](.github/workflows/ci.yml) · [打包工作流](.github/workflows/build-packages.yml)
 
 ## 功能
 

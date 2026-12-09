@@ -6,15 +6,9 @@ A native macOS app for organizing Codex sessions by project folder, reviewing hi
 
 [简体中文](README.zh-CN.md) · [Contributing](CONTRIBUTING.md) · [Changelog](CHANGELOG.md) · [Security](SECURITY.md)
 
-![Version](https://img.shields.io/badge/version-0.0.1-blue) ![macOS](https://img.shields.io/badge/macOS-14%2B-000000?logo=apple&logoColor=white) ![Swift](https://img.shields.io/badge/Swift-6.0-orange?logo=swift&logoColor=white) ![License](https://img.shields.io/badge/license-MIT-green)
+![CI](https://github.com/gooplexsle/SessioX/actions/workflows/ci.yml/badge.svg) ![Latest Release](https://img.shields.io/github/v/release/gooplexsle/SessioX) ![GitHub downloads](https://img.shields.io/github/downloads/gooplexsle/SessioX/total) ![GitHub stars](https://img.shields.io/github/stars/gooplexsle/SessioX?style=social) ![macOS](https://img.shields.io/badge/macOS-14%2B-000000?logo=apple&logoColor=white) ![Swift](https://img.shields.io/badge/Swift-6.0-orange?logo=swift&logoColor=white) ![License](https://img.shields.io/badge/license-MIT-green)
 
-Version **0.0.1 (build 1)**. The app interface is currently in Chinese. [CI workflow](.github/workflows/ci.yml) · [Build packages workflow](.github/workflows/build-packages.yml)
-
-<!-- After publishing, replace OWNER/REPO with the canonical GitHub repository path and enable the relevant workflows/releases before showing these live badges:
-[![CI](https://github.com/OWNER/REPO/actions/workflows/ci.yml/badge.svg)](https://github.com/OWNER/REPO/actions/workflows/ci.yml)
-[![GitHub stars](https://img.shields.io/github/stars/OWNER/REPO?style=social)](https://github.com/OWNER/REPO/stargazers)
-[![GitHub downloads](https://img.shields.io/github/downloads/OWNER/REPO/total)](https://github.com/OWNER/REPO/releases)
--->
+Version **0.0.1 (build 1)**. The app interface is currently in Simplified Chinese; English is not supported yet. [Release](https://github.com/gooplexsle/SessioX/releases/latest) · [CI workflow](.github/workflows/ci.yml) · [Build packages workflow](.github/workflows/build-packages.yml)
 
 ## Features
 
