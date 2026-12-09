@@ -1,0 +1,42 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    runs-on: macos-15
+    timeout-minutes: 15
+    env:
+      CODEX_SESSIONS_INTEGRATION: "0"
+      CODEX_SESSIONS_UI_INTEGRATION: "0"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Show Swift toolchain
+        run: swift --version
+      - name: Check shell scripts
+        run: |
+          for script in scripts/*.sh; do
+            zsh -n "$script"
+          done
+      - name: Check Swift formatting
+        run: swift format lint --strict --recursive Package.swift Sources Tests
+      - name: Run tests
+        run: swift test
+      - name: Build application
+        run: zsh scripts/build-app.sh release
+      - name: Verify application bundle
+        run: |
+          plutil -lint dist/SessioX.app/Contents/Info.plist
+          codesign --verify --deep --strict dist/SessioX.app
+          cmp Resources/Info.plist dist/SessioX.app/Contents/Info.plist
+          cmp Resources/AppIcon.icns dist/SessioX.app/Contents/Resources/AppIcon.icns
+          test "$(lipo -archs dist/SessioX.app/Contents/MacOS/CodexSessions)" = "$(uname -m)"
+          git diff --exit-code

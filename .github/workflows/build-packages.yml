@@ -1,0 +1,40 @@
+name: Build Packages
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    name: Package ${{ matrix.architecture }}
+    runs-on: macos-15
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        architecture: [arm64, x86_64]
+    env:
+      CODEX_SESSIONS_INTEGRATION: "0"
+      CODEX_SESSIONS_UI_INTEGRATION: "0"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Show Swift toolchain
+        run: swift --version
+      - name: Build and verify ZIP
+        env:
+          PACKAGE_ARCHITECTURE: ${{ matrix.architecture }}
+        run: zsh scripts/package-app.sh "$PACKAGE_ARCHITECTURE"
+      - name: Check tracked resources remain unchanged
+        run: git diff --exit-code
+      - name: Upload ZIP
+        uses: actions/upload-artifact@v4
+        with:
+          name: SessioX-${{ matrix.architecture }}
+          path: dist/SessioX-*-${{ matrix.architecture }}.zip
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14

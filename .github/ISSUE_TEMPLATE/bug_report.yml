@@ -1,0 +1,49 @@
+name: Bug report
+description: Report a reproducible problem in SessioX.
+title: "[Bug]: "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Use demo or synthetic data when possible. Do not include credentials, real conversation content, session IDs, or personal paths in reports, screenshots, or attachments.
+        For a suspected security vulnerability, follow `SECURITY.md` instead of posting sensitive details here.
+  - type: textarea
+    id: environment
+    attributes:
+      label: Environment
+      description: Include the terminal and its version if the problem involves opening or continuing a session.
+      placeholder: |
+        SessioX version:
+        macOS version and Mac architecture (Apple silicon / Intel):
+        Codex CLI version (codex --version):
+        Installation (downloaded app / source build):
+        Terminal and version (if relevant):
+    validations:
+      required: true
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Steps to reproduce
+      description: Give the smallest set of steps that shows the problem. State whether it also happens in demo mode.
+      placeholder: |
+        1. Open …
+        2. Select …
+        3. …
+    validations:
+      required: true
+  - type: textarea
+    id: behavior
+    attributes:
+      label: Expected and actual behavior
+      description: Include the exact error text after removing private information.
+      placeholder: |
+        Expected:
+        Actual:
+    validations:
+      required: true
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: Optional diagnostics or screenshots
+      description: |
+        In SessioX 0.0.1 or later, use Help → 导出诊断日志… to save a local diagnostic export. It is designed to omit raw project names, paths, session IDs, and conversation content. Review it before attaching. Do not attach a conversation export or files from your Codex history directory.

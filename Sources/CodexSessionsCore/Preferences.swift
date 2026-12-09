@@ -1,0 +1,73 @@
+import Foundation
+
+public enum TerminalApplication: String, Codable, CaseIterable, Identifiable, Sendable {
+    case ghostty, terminal, iterm2
+    public var id: String { rawValue }
+    public var name: String {
+        switch self {
+        case .ghostty: return "Ghostty"
+        case .terminal: return "Terminal"
+        case .iterm2: return "iTerm2"
+        }
+    }
+    public var bundleIdentifier: String {
+        switch self {
+        case .ghostty: return "com.mitchellh.ghostty"
+        case .terminal: return "com.apple.Terminal"
+        case .iterm2: return "com.googlecode.iterm2"
+        }
+    }
+}
+
+public struct AppPreferences: Codable, Sendable {
+    public var favoriteProjects: Set<String> = []
+    public var favoriteSessions: Set<String> = []
+    public var removedProjects: Set<String> = []
+    public var codexHomePath: String = ""
+    public var codexExecutablePath: String = ""
+    public var showSubagents = false
+    public var appearance = "system"
+    public var terminal: TerminalApplication = .ghostty
+    public var selectedProject: String?
+    public var selectedSessionID: String?
+    public var scope = "all"
+    public init() {}
+
+    enum CodingKeys: String, CodingKey {
+        case favoriteProjects, favoriteSessions, removedProjects, codexHomePath, codexExecutablePath
+        case showSubagents, appearance, terminal, selectedProject, selectedSessionID, scope
+    }
+
+    public init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        favoriteProjects = try values.decodeIfPresent(Set<String>.self, forKey: .favoriteProjects) ?? []
+        favoriteSessions = try values.decodeIfPresent(Set<String>.self, forKey: .favoriteSessions) ?? []
+        removedProjects = try values.decodeIfPresent(Set<String>.self, forKey: .removedProjects) ?? []
+        codexHomePath = try values.decodeIfPresent(String.self, forKey: .codexHomePath) ?? ""
+        codexExecutablePath = try values.decodeIfPresent(String.self, forKey: .codexExecutablePath) ?? ""
+        showSubagents = try values.decodeIfPresent(Bool.self, forKey: .showSubagents) ?? false
+        appearance = try values.decodeIfPresent(String.self, forKey: .appearance) ?? "system"
+        terminal = try values.decodeIfPresent(TerminalApplication.self, forKey: .terminal) ?? .ghostty
+        selectedProject = try values.decodeIfPresent(String.self, forKey: .selectedProject)
+        selectedSessionID = try values.decodeIfPresent(String.self, forKey: .selectedSessionID)
+        scope = try values.decodeIfPresent(String.self, forKey: .scope) ?? "all"
+    }
+}
+
+public struct PreferencesFile {
+    public let url: URL
+    public init(url: URL) { self.url = url }
+
+    public func load() throws -> AppPreferences {
+        guard FileManager.default.fileExists(atPath: url.path) else { return AppPreferences() }
+        return try JSONDecoder().decode(AppPreferences.self, from: Data(contentsOf: url))
+    }
+
+    public func save(_ preferences: AppPreferences) throws {
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        try encoder.encode(preferences).write(to: url, options: [.atomic])
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+    }
+}

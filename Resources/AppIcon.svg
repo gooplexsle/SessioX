@@ -1,0 +1,105 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <defs>
+    <!-- macOS 标准 824x824 主体投影（四周严格保留 100px 透明安全边距） -->
+    <filter id="dockShadow" x="-15%" y="-10%" width="130%" height="135%">
+      <feDropShadow dx="0" dy="26" stdDeviation="24" flood-color="#000000" flood-opacity="0.48"/>
+      <feDropShadow dx="0" dy="6" stdDeviation="8" flood-color="#000000" flood-opacity="0.28"/>
+    </filter>
+
+    <!-- 深邃黑曜石金属质感渐变底座 -->
+    <linearGradient id="squircleBg" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#272A36"/>
+      <stop offset="50%" stop-color="#181A22"/>
+      <stop offset="100%" stop-color="#0F1016"/>
+    </linearGradient>
+
+    <!-- 顶部玻璃高光内描边 -->
+    <linearGradient id="rimLight" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.38"/>
+      <stop offset="25%" stop-color="#FFFFFF" stop-opacity="0.10"/>
+      <stop offset="85%" stop-color="#FFFFFF" stop-opacity="0.02"/>
+      <stop offset="100%" stop-color="#818CF8" stop-opacity="0.22"/>
+    </linearGradient>
+
+    <!-- 叠加层卡片毛玻璃渐变 -->
+    <linearGradient id="glassCard" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.12"/>
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0.03"/>
+    </linearGradient>
+
+    <!-- 主视觉 S 曲线流光渐变 -->
+    <linearGradient id="sStrokeGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#38BDF8"/>
+      <stop offset="50%" stop-color="#818CF8"/>
+      <stop offset="100%" stop-color="#C084FC"/>
+    </linearGradient>
+
+    <!-- 主视觉 X 交叉电光青渐变 -->
+    <linearGradient id="xStrokeGrad" x1="100%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#34D399"/>
+      <stop offset="50%" stop-color="#22D3EE"/>
+      <stop offset="100%" stop-color="#3B82F6"/>
+    </linearGradient>
+
+    <!-- 立体符号阴影 -->
+    <filter id="symbolShadow" x="-20%" y="-20%" width="140%" height="145%">
+      <feDropShadow dx="0" dy="14" stdDeviation="14" flood-color="#050608" flood-opacity="0.65"/>
+      <feDropShadow dx="0" dy="0" stdDeviation="18" flood-color="#38BDF8" flood-opacity="0.28"/>
+    </filter>
+
+    <!-- 顶部环境反射弧光遮罩 -->
+    <clipPath id="squircleClip">
+      <rect x="100" y="100" width="824" height="824" rx="185" ry="185"/>
+    </clipPath>
+  </defs>
+
+  <!-- 1. macOS 规范圆角矩形底座 (1024画布内 824x824, 圆角 ~22.5%) -->
+  <g filter="url(#dockShadow)">
+    <rect x="100" y="100" width="824" height="824" rx="185" ry="185" fill="url(#squircleBg)"/>
+  </g>
+
+  <!-- 2. 底座内部光泽与拟物层级卡片 -->
+  <g clip-path="url(#squircleClip)">
+    <!-- 顶部微弱环境光晕 -->
+    <ellipse cx="512" cy="110" rx="440" ry="180" fill="#6366F1" fill-opacity="0.14"/>
+
+    <!-- 底层堆叠会话卡片（体现 Session 管理感） -->
+    <rect x="232" y="216" width="560" height="120" rx="28" fill="url(#glassCard)" stroke="#FFFFFF" stroke-opacity="0.08" stroke-width="2"/>
+    <circle cx="284" cy="276" r="10" fill="#38BDF8" fill-opacity="0.6"/>
+    <rect x="314" y="268" width="180" height="16" rx="8" fill="#FFFFFF" fill-opacity="0.14"/>
+
+    <!-- 底部堆叠会话卡片 -->
+    <rect x="252" y="688" width="520" height="112" rx="26" fill="url(#glassCard)" stroke="#FFFFFF" stroke-opacity="0.06" stroke-width="2"/>
+    <circle cx="302" cy="744" r="9" fill="#C084FC" fill-opacity="0.5"/>
+    <rect x="330" y="736" width="150" height="16" rx="8" fill="#FFFFFF" fill-opacity="0.10"/>
+
+    <!-- 顶部玻璃扫光反光 -->
+    <path d="M 100 100 L 924 100 L 924 360 Q 512 440 100 320 Z" fill="#FFFFFF" fill-opacity="0.035"/>
+  </g>
+
+  <!-- 3. 核心 3D 感交织 S + X 徽标 -->
+  <g filter="url(#symbolShadow)" stroke-linecap="round" stroke-linejoin="round" fill="none">
+    <!-- 流体 S 曲线（代表多线程对话流） -->
+    <path d="M 656 340 L 436 340 C 364 340 332 392 380 444 L 644 580 C 692 632 660 684 588 684 L 368 684"
+          stroke="url(#sStrokeGrad)" stroke-width="64"/>
+
+    <!-- S 曲线高光棱线 -->
+    <path d="M 656 340 L 436 340 C 364 340 332 392 380 444 L 644 580 C 692 632 660 684 588 684 L 368 684"
+          stroke="#FFFFFF" stroke-opacity="0.28" stroke-width="10"/>
+
+    <!-- X 交叉主斜杠（代表精准掌控与清理操作） -->
+    <path d="M 656 340 L 368 684"
+          stroke="url(#xStrokeGrad)" stroke-width="64"/>
+
+    <!-- X 斜杠高光棱线 -->
+    <path d="M 656 340 L 368 684"
+          stroke="#FFFFFF" stroke-opacity="0.35" stroke-width="10"/>
+  </g>
+
+  <!-- 4. 端点状态指示节点 -->
+  <circle cx="656" cy="340" r="16" fill="#ECFEFF"/>
+  <circle cx="368" cy="684" r="16" fill="#E0F2FE"/>
+
+  <!-- 5. macOS 标志性外圈玻璃内高光边框 -->
+  <rect x="102" y="102" width="820" height="820" rx="183" ry="183" fill="none" stroke="url(#rimLight)" stroke-width="4"/>
+</svg>

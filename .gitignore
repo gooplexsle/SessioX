@@ -1,0 +1,16 @@
+.build/
+.swiftpm/
+dist/
+.DS_Store
+.impeccable/
+.idea/
+.vscode/
+*.xcuserstate
+xcuserdata/
+.env
+.env.*
+!.env.example
+SessioX-diagnostics*.jsonl
+*.p12
+*.p8
+*.key

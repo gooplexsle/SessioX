@@ -1,0 +1,296 @@
+import CodexSessionsCore
+import SwiftUI
+
+struct SessionDetailView: View {
+    @ObservedObject var store: AppStore
+    @State private var showingInfo = false
+
+    var body: some View {
+        Group {
+            if let session = store.selectedSession {
+                VStack(spacing: 0) {
+                    header(session)
+                    Divider()
+                    conversation
+                    Divider()
+                    HStack(spacing: 8) {
+                        Image(systemName: "text.bubble").foregroundStyle(.secondary)
+                        Text("\(store.transcript.messages.count) 条已加载消息").font(.caption).foregroundStyle(.secondary)
+                        Spacer()
+                        Text("在 \(store.preferences.terminal.name) 中继续 · ⌘↩").font(.caption).foregroundStyle(.secondary)
+                    }
+                    .padding(.horizontal, 24).padding(.vertical, 12)
+                }
+            } else {
+                ContentUnavailableView {
+                    Label("选择一段会话", systemImage: "text.bubble")
+                } description: {
+                    Text("从左侧选择项目和会话查看对话。\n如果还没有会话，请先在终端使用 Codex，再刷新列表。")
+                } actions: {
+                    Button("刷新会话") { Task { await store.refresh() } }
+                        .buttonStyle(.borderedProminent).disabled(store.isLoading || store.isMutatingSession)
+                }
+            }
+        }
+        .background(Color(nsColor: .textBackgroundColor))
+        .task(id: "\(store.selectedSessionID ?? "")-\(store.refreshRevision)-\(store.includeTools)") {
+            await store.loadTranscript()
+        }
+    }
+
+    private func header(_ session: SessionRecord) -> some View {
+        VStack(alignment: .leading, spacing: 15) {
+            HStack(spacing: 6) {
+                Image(systemName: "folder").foregroundStyle(Color.accentColor)
+                Text(session.projectName).fontWeight(.medium).lineLimit(1)
+                Image(systemName: "chevron.right").font(.system(size: 8, weight: .semibold))
+                Text("会话").foregroundStyle(.secondary)
+                Spacer()
+                Button {
+                    store.toggleFavorite(session)
+                } label: {
+                    Image(systemName: store.preferences.favoriteSessions.contains(session.id) ? "star.fill" : "star")
+                        .foregroundStyle(
+                            store.preferences.favoriteSessions.contains(session.id) ? Color.orange : Color.secondary)
+                }
+                .buttonStyle(.borderless).help("收藏 / 取消收藏（⇧⌘D）").accessibilityLabel("收藏或取消收藏会话")
+                Button {
+                    showingInfo.toggle()
+                } label: {
+                    Image(systemName: "info.circle")
+                }
+                .buttonStyle(.borderless).help("会话详情").accessibilityLabel("会话详情")
+                .popover(isPresented: $showingInfo) { SessionInfoView(session: session, store: store) }
+            }
+            .font(.system(size: 12))
+            Text(session.displayTitle).font(.system(size: 23, weight: .bold)).lineLimit(2).textSelection(.enabled)
+            HStack(spacing: 12) {
+                if !session.model.isEmpty { Label(session.model, systemImage: "cpu").lineLimit(1) }
+                if !session.branch.isEmpty { Label(session.branch, systemImage: "arrow.triangle.branch").lineLimit(1) }
+                if session.isArchived { Label("已归档", systemImage: "archivebox") }
+                if session.isSubagent { Label("子代理", systemImage: "person.2") }
+                Spacer(minLength: 0)
+            }
+            .font(.system(size: 11)).foregroundStyle(.secondary)
+            HStack(spacing: 8) {
+                Button {
+                    store.resume(session)
+                } label: {
+                    Label(store.isLaunching ? "正在打开…" : "继续会话", systemImage: "arrow.turn.up.right")
+                        .padding(.horizontal, 3)
+                }
+                .buttonStyle(.borderedProminent).controlSize(.large).disabled(
+                    store.isLaunching || store.isMutatingSession
+                )
+                .help("在 \(store.preferences.terminal.name) 中恢复此会话（⌘↩）")
+                Button {
+                    store.copyResumeCommand(session)
+                } label: {
+                    Label("复制继续会话命令", systemImage: "doc.on.doc")
+                        .labelStyle(.iconOnly)
+                }
+                .buttonStyle(.bordered).help("复制继续会话命令")
+                .accessibilityLabel("复制继续会话命令")
+                Button {
+                    store.openTerminal(session.projectPath)
+                } label: {
+                    Label("打开终端", systemImage: "terminal")
+                }
+                .buttonStyle(.bordered).disabled(store.isLaunching || store.isMutatingSession)
+                .help("在 \(store.preferences.terminal.name) 中打开项目目录（⇧⌘T）")
+                Button {
+                    store.revealProject(session.projectPath)
+                } label: {
+                    Label("Finder", systemImage: "folder")
+                }
+                .buttonStyle(.bordered).help("在 Finder 中显示项目目录")
+                .accessibilityLabel("在 Finder 中显示项目目录")
+                Spacer(minLength: 0)
+                Menu {
+                    Toggle("显示工具调用", isOn: $store.includeTools)
+                    Divider()
+                    Button("导出当前已加载对话…", action: store.exportTranscript).disabled(store.transcript.messages.isEmpty)
+                    Button("复制会话 ID") { store.copy(session.id) }
+                    Button("刷新对话") { Task { await store.loadTranscript(forceRefresh: true) } }
+                        .disabled(store.isMutatingSession)
+                } label: {
+                    Image(systemName: "ellipsis.circle")
+                }
+                .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().help("更多会话操作")
+            }
+            .font(.system(size: 12)).controlSize(.regular)
+            HStack(spacing: 8) {
+                Button {
+                    Task { await store.setSessionArchived(session, archived: !session.isArchived) }
+                } label: {
+                    if store.archivingSessionID == session.id {
+                        HStack(spacing: 6) {
+                            ProgressView().controlSize(.mini)
+                            Text(store.isRestoringSession ? "正在取消归档…" : "正在归档…")
+                        }
+                    } else {
+                        Label(
+                            session.isArchived ? "取消归档" : "归档",
+                            systemImage: session.isArchived ? "tray.and.arrow.up" : "archivebox")
+                    }
+                }
+                .disabled(!store.canArchiveSession)
+                .help(session.isArchived ? "将此会话移回项目会话列表" : "将此会话移到已归档列表")
+                Button(role: .destructive) {
+                    store.requestSessionDeletion(session)
+                } label: {
+                    if store.deletingSessionID == session.id {
+                        HStack(spacing: 6) {
+                            ProgressView().controlSize(.mini)
+                            Text("正在删除…")
+                        }
+                    } else {
+                        Label("删除", systemImage: "trash")
+                    }
+                }
+                .disabled(!store.canDeleteSession)
+                .help(store.isBatchSelecting ? "永久删除此会话及其派生子会话" : "永久删除此会话及其派生子会话（⌘⌫）")
+                .accessibilityLabel(store.deletingSessionID == session.id ? "正在删除会话" : "删除会话")
+                Spacer(minLength: 0)
+            }
+            .buttonStyle(.bordered).font(.system(size: 12)).controlSize(.regular)
+        }
+        .padding(.horizontal, 26).padding(.top, 22).padding(.bottom, 21)
+    }
+
+    private var conversation: some View {
+        TranscriptConversationView(
+            transcript: store.transcript, isLoading: store.isLoadingTranscript,
+            isDemo: store.isDemo, canLoadEarlier: store.canLoadEarlierMessages,
+            loadEarlier: { Task { await store.loadEarlierMessages() } }, copy: store.copy
+        )
+        .id(store.selectedSessionID)
+    }
+}
+
+private struct SessionInfoView: View {
+    let session: SessionRecord
+    @ObservedObject var store: AppStore
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            Text("会话详情").font(.headline)
+            LabeledContent("项目目录") { Text(ProjectPath.abbreviated(session.projectPath)).textSelection(.enabled) }
+            LabeledContent("会话 ID") {
+                Text(session.id).font(.system(size: 11, design: .monospaced)).textSelection(.enabled)
+            }
+            LabeledContent("创建时间") { Text(session.createdAt.formatted(date: .abbreviated, time: .shortened)) }
+            LabeledContent("最近更新") { Text(session.updatedAt.formatted(date: .abbreviated, time: .shortened)) }
+            if !session.model.isEmpty { LabeledContent("模型", value: session.model) }
+            if !session.branch.isEmpty { LabeledContent("Git 分支", value: session.branch) }
+            LabeledContent("当前服务状态", value: session.runtimeStatus.label)
+            Text("状态仅代表本应用连接的 Codex App Server。Ghostty 等外部终端中的会话是否正在运行，当前无法判断；未载入不代表已停止。")
+                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            Divider()
+            Button("复制继续会话命令") { store.copyResumeCommand(session) }
+        }
+        .font(.callout).padding(22).frame(width: 450)
+    }
+}
+
+struct MessageView: View {
+    let message: SessionMessage
+    let copy: (String, String) -> Void
+    @State private var visibleCharacterCount = MessagePresentation.initialCharacterCount
+    @State private var toolExpanded = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 13) {
+            HStack(spacing: 8) {
+                Image(
+                    systemName: message.role == .user
+                        ? "person.crop.circle" : message.role == .assistant ? "command.circle" : "terminal"
+                )
+                .font(.system(size: 16)).foregroundStyle(
+                    message.role == .assistant ? Color.accentColor : Color.secondary)
+                Text(message.role.label).font(.system(size: 12, weight: .semibold))
+                if message.role == .tool { Text(message.kind).font(.caption).foregroundStyle(.secondary).lineLimit(1) }
+                if let timestamp = message.timestamp {
+                    Text(timestamp.formatted(date: .omitted, time: .shortened)).font(.system(size: 10)).foregroundStyle(
+                        .secondary)
+                }
+                Spacer()
+                Button {
+                    copy(message.text, "已复制消息")
+                } label: {
+                    Image(systemName: "doc.on.doc").font(.system(size: 11))
+                }
+                .buttonStyle(.borderless).foregroundStyle(.secondary).help("复制消息").accessibilityLabel("复制消息")
+            }
+            if message.role == .tool {
+                DisclosureGroup(isExpanded: $toolExpanded) {
+                    SelectableTranscriptText(text: String(message.text.prefix(30_000)), style: .tool)
+                        .frame(maxWidth: .infinity, alignment: .leading).padding(.top, 8)
+                } label: {
+                    Text(String(message.text.prefix(160)).components(separatedBy: .newlines).first ?? "工具调用").font(
+                        .caption
+                    ).lineLimit(1)
+                }
+            } else {
+                MarkdownContent(
+                    text: MessagePresentation.visibleText(message.text, limit: visibleCharacterCount), copy: copy)
+                if message.text.count > visibleCharacterCount {
+                    Button("继续展开（剩余 \((message.text.count - visibleCharacterCount).formatted()) 字）") {
+                        visibleCharacterCount += MessagePresentation.initialCharacterCount
+                    }.font(.caption)
+                }
+            }
+        }
+        .padding(message.role == .user ? 16 : 0)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background {
+            if message.role == .user { RoundedRectangle(cornerRadius: 9).fill(Color(nsColor: .controlBackgroundColor)) }
+        }
+    }
+}
+
+enum MessagePresentation {
+    static let initialCharacterCount = 6_000
+
+    static func visibleText(_ text: String, limit: Int) -> String {
+        String(text.prefix(limit))
+    }
+}
+
+private struct MarkdownContent: View {
+    let text: String
+    let copy: (String, String) -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            ForEach(TranscriptMarkdownBlock.parse(text)) { block in
+                if let language = block.language {
+                    VStack(alignment: .leading, spacing: 0) {
+                        HStack {
+                            Text(language.isEmpty ? "代码" : language).font(.system(size: 10, weight: .medium))
+                                .foregroundStyle(.secondary).lineLimit(1)
+                            Spacer()
+                            Button {
+                                copy(block.text, "已复制代码")
+                            } label: {
+                                Label("复制", systemImage: "doc.on.doc").font(.system(size: 10))
+                            }
+                            .buttonStyle(.borderless)
+                        }
+                        .padding(.horizontal, 12).padding(.vertical, 8)
+                        Divider()
+                        ScrollView(.horizontal) {
+                            SelectableTranscriptText(text: block.text, style: .code).padding(13)
+                        }
+                    }
+                    .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 7))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 7).strokeBorder(Color(nsColor: .separatorColor).opacity(0.4)))
+                } else {
+                    SelectableTranscriptText(text: block.text.trimmingCharacters(in: .newlines))
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+            }
+        }
+    }
+}
