@@ -44,12 +44,14 @@ public struct GhosttyAutomationFailure: LocalizedError {
 
     public var errorDescription: String? {
         if number == -1743 {
-            return "Ghostty 自动化不可用。请在系统设置 → 隐私与安全性 → 自动化中允许本应用控制 Ghostty，并确认 Ghostty 未关闭 macos-applescript。"
+            return L10n.string(
+                "Ghostty 自动化不可用。请在系统设置 → 隐私与安全性 → 自动化中允许本应用控制 Ghostty，并确认 Ghostty 未关闭 macos-applescript。"
+            )
         }
         if number == -1708 {
-            return "此 Ghostty 未提供所需的官方标签页接口，请使用支持该接口的版本（已验证 1.4.0）。"
+            return L10n.string("此 Ghostty 未提供所需的官方标签页接口，请使用支持该接口的版本（已验证 1.4.0）。")
         }
-        return "Ghostty 打开失败（\(number)）：\(detail)"
+        return L10n.string("Ghostty 打开失败（%ld）：%@", number, detail)
     }
 }
 
@@ -80,7 +82,8 @@ public struct GhosttyAutomation {
             if hasWindow { create.setParam(window, forKeyword: Self.code("GNtW")) }
             let created = try send(create)
             guard !Self.isMissing(created) else {
-                throw GhosttyAutomationFailure(number: -1700, detail: "官方接口未返回新建的标签页或窗口。")
+                throw GhosttyAutomationFailure(
+                    number: -1700, detail: L10n.string("官方接口未返回新建的标签页或窗口。"))
             }
             return hasWindow ? .tab : .window
         } catch let failure as GhosttyAutomationFailure {
@@ -114,7 +117,7 @@ public struct GhosttyAutomation {
         record.setDescriptor(NSAppleEventDescriptor(typeCode: Self.code("GFWn")), forKeyword: AEKeyword(keyAEKeyData))
         record.setDescriptor(NSAppleEventDescriptor.null(), forKeyword: AEKeyword(keyAEContainer))
         guard let specifier = record.coerce(toDescriptorType: typeObjectSpecifier) else {
-            throw GhosttyAutomationFailure(number: -1700, detail: "无法创建 Ghostty 窗口引用。")
+            throw GhosttyAutomationFailure(number: -1700, detail: L10n.string("无法创建 Ghostty 窗口引用。"))
         }
         return specifier
     }
@@ -124,7 +127,8 @@ public struct GhosttyAutomation {
         if let failure = reply.paramDescriptor(forKeyword: keyErrorNumber), failure.int32Value != 0 {
             throw GhosttyAutomationFailure(
                 number: Int(failure.int32Value),
-                detail: reply.paramDescriptor(forKeyword: keyErrorString)?.stringValue ?? "官方自动化接口返回错误。")
+                detail: reply.paramDescriptor(forKeyword: keyErrorString)?.stringValue
+                    ?? L10n.string("官方自动化接口返回错误。"))
         }
         return reply.paramDescriptor(forKeyword: keyDirectObject) ?? NSAppleEventDescriptor.null()
     }

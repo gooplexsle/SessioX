@@ -1,4 +1,5 @@
 import AppKit
+import CodexSessionsCore
 import Combine
 import SwiftUI
 
@@ -11,6 +12,7 @@ struct CodexSessionsApp: App {
     var body: some Scene {
         Window("SessioX", id: "main") {
             ContentView(store: store)
+                .environment(\.locale, store.language.locale)
                 .onAppear { delegate.store = store }
                 .frame(minWidth: 1040, minHeight: 680)
         }
@@ -18,18 +20,18 @@ struct CodexSessionsApp: App {
         .windowResizability(.contentMinSize)
         .commands {
             CommandGroup(replacing: .appSettings) {
-                SettingsLink { Text("设置…") }
+                SettingsLink { Text(L10n.string("设置…")) }
                     .keyboardShortcut(",")
                     .disabled(store.isDeletionInteractionLocked)
             }
             CommandGroup(replacing: .newItem) {
-                Button("新建 Codex 会话", action: store.newSession).keyboardShortcut("n")
+                Button(L10n.string("新建 Codex 会话"), action: store.newSession).keyboardShortcut("n")
                     .disabled(
                         store.isLaunching || store.isMutatingSession
                             || (store.selectedProject == nil && store.selectedSession == nil))
             }
             CommandGroup(after: .toolbar) {
-                Picker("外观", selection: Binding(get: { store.appearance }, set: store.setAppearance)) {
+                Picker(L10n.string("外观"), selection: Binding(get: { store.appearance }, set: store.setAppearance)) {
                     ForEach(AppAppearance.allCases) { appearance in
                         Text(appearance.title).tag(appearance)
                     }
@@ -37,14 +39,14 @@ struct CodexSessionsApp: App {
                 .disabled(store.isDeletionInteractionLocked)
             }
             CommandGroup(replacing: .help) {
-                Button("导出诊断日志…", systemImage: "doc.text.magnifyingglass", action: store.exportDiagnostics)
+                Button(L10n.string("导出诊断日志…"), systemImage: "doc.text.magnifyingglass", action: store.exportDiagnostics)
                     .disabled(!store.canExportDiagnostics)
             }
-            CommandMenu("会话") {
-                Button("继续选中会话") { if let session = store.selectedSession { store.resume(session) } }
+            CommandMenu(L10n.string("会话")) {
+                Button(L10n.string("继续选中会话")) { if let session = store.selectedSession { store.resume(session) } }
                     .keyboardShortcut(.return, modifiers: .command)
                     .disabled(store.selectedSession == nil || store.isLaunching || store.isMutatingSession)
-                Button("在终端打开项目目录") {
+                Button(L10n.string("在终端打开项目目录")) {
                     if let path = store.selectedProject ?? store.selectedSession?.projectPath {
                         store.openTerminal(path)
                     }
@@ -53,29 +55,33 @@ struct CodexSessionsApp: App {
                 .disabled(
                     store.isDeletionInteractionLocked || (store.selectedProject == nil && store.selectedSession == nil))
                 Divider()
-                Button("搜索会话") {
+                Button(L10n.string("搜索会话")) {
                     guard !store.isDeletionInteractionLocked else { return }
                     NotificationCenter.default.post(name: .focusSessionSearch, object: nil)
                 }
                 .keyboardShortcut("f")
                 .disabled(store.isDeletionInteractionLocked)
-                Button("刷新会话") { Task { await store.refresh() } }.keyboardShortcut("r")
+                Button(L10n.string("刷新会话")) { Task { await store.refresh() } }.keyboardShortcut("r")
                     .disabled(store.isLoading || store.isMutatingSession)
-                Button("收藏 / 取消收藏") { if let session = store.selectedSession { store.toggleFavorite(session) } }
-                    .keyboardShortcut("d", modifiers: [.command, .shift])
-                    .disabled(store.isDeletionInteractionLocked || store.selectedSession == nil)
-                Button("导出当前对话…", action: store.exportTranscript)
+                Button(L10n.string("收藏 / 取消收藏")) {
+                    if let session = store.selectedSession { store.toggleFavorite(session) }
+                }
+                .keyboardShortcut("d", modifiers: [.command, .shift])
+                .disabled(store.isDeletionInteractionLocked || store.selectedSession == nil)
+                Button(L10n.string("导出当前对话…"), action: store.exportTranscript)
                     .keyboardShortcut("e", modifiers: [.command, .shift])
                     .disabled(store.isDeletionInteractionLocked || store.transcript.messages.isEmpty)
                 Divider()
-                Button(store.selectedSession?.isArchived == true ? "取消归档选中会话" : "归档选中会话") {
+                Button(L10n.string(store.selectedSession?.isArchived == true ? "取消归档选中会话" : "归档选中会话")) {
                     if let session = store.selectedSession {
                         Task { await store.setSessionArchived(session, archived: !session.isArchived) }
                     }
                 }
                 .disabled(store.selectedSession == nil || !store.canArchiveSession)
                 Button(
-                    store.isBatchSelecting ? "删除勾选的 \(store.batchSelectedSessionIDs.count) 个会话…" : "删除选中会话…",
+                    store.isBatchSelecting
+                        ? L10n.string("删除勾选的 %ld 个会话…", store.batchSelectedSessionIDs.count)
+                        : L10n.string("删除选中会话…"),
                     role: .destructive
                 ) {
                     if store.isBatchSelecting {
@@ -92,7 +98,10 @@ struct CodexSessionsApp: App {
                 )
             }
         }
-        Settings { SettingsView(store: store) }
+        Settings {
+            SettingsView(store: store)
+                .environment(\.locale, store.language.locale)
+        }
     }
 }
 

@@ -23,10 +23,12 @@ public struct AppPreferences: Codable, Sendable {
     public var favoriteProjects: Set<String> = []
     public var favoriteSessions: Set<String> = []
     public var removedProjects: Set<String> = []
+    public var knownProjects: Set<String> = []
     public var codexHomePath: String = ""
     public var codexExecutablePath: String = ""
     public var showSubagents = false
     public var appearance = "system"
+    public var language: AppLanguage = .system
     public var terminal: TerminalApplication = .ghostty
     public var selectedProject: String?
     public var selectedSessionID: String?
@@ -34,8 +36,8 @@ public struct AppPreferences: Codable, Sendable {
     public init() {}
 
     enum CodingKeys: String, CodingKey {
-        case favoriteProjects, favoriteSessions, removedProjects, codexHomePath, codexExecutablePath
-        case showSubagents, appearance, terminal, selectedProject, selectedSessionID, scope
+        case favoriteProjects, favoriteSessions, removedProjects, knownProjects, codexHomePath, codexExecutablePath
+        case showSubagents, appearance, language, terminal, selectedProject, selectedSessionID, scope
     }
 
     public init(from decoder: Decoder) throws {
@@ -43,10 +45,12 @@ public struct AppPreferences: Codable, Sendable {
         favoriteProjects = try values.decodeIfPresent(Set<String>.self, forKey: .favoriteProjects) ?? []
         favoriteSessions = try values.decodeIfPresent(Set<String>.self, forKey: .favoriteSessions) ?? []
         removedProjects = try values.decodeIfPresent(Set<String>.self, forKey: .removedProjects) ?? []
+        knownProjects = try values.decodeIfPresent(Set<String>.self, forKey: .knownProjects) ?? []
         codexHomePath = try values.decodeIfPresent(String.self, forKey: .codexHomePath) ?? ""
         codexExecutablePath = try values.decodeIfPresent(String.self, forKey: .codexExecutablePath) ?? ""
         showSubagents = try values.decodeIfPresent(Bool.self, forKey: .showSubagents) ?? false
         appearance = try values.decodeIfPresent(String.self, forKey: .appearance) ?? "system"
+        language = try values.decodeIfPresent(AppLanguage.self, forKey: .language) ?? .system
         terminal = try values.decodeIfPresent(TerminalApplication.self, forKey: .terminal) ?? .ghostty
         selectedProject = try values.decodeIfPresent(String.self, forKey: .selectedProject)
         selectedSessionID = try values.decodeIfPresent(String.self, forKey: .selectedSessionID)

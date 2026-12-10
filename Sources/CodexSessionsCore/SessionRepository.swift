@@ -25,7 +25,7 @@ public struct ThreadMetadata: Identifiable, Equatable, Sendable {
             createdAt: session.createdAt, updatedAt: session.updatedAt, isArchived: session.isArchived)
     }
 
-    public var displayTitle: String { title.isEmpty ? "未命名会话" : title }
+    public var displayTitle: String { title.isEmpty ? L10n.string("未命名会话") : title }
 }
 
 public actor SessionRepository {
@@ -35,7 +35,7 @@ public actor SessionRepository {
 
     public func readThreadMetadata(id: String) async throws -> ThreadMetadata {
         guard !id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-            throw AppServerFailure(message: "缺少要查看的会话 ID。")
+            throw AppServerFailure(message: L10n.string("缺少要查看的会话 ID。"))
         }
         try Task.checkCancellation()
         let result = try await client.request(
@@ -45,7 +45,7 @@ public actor SessionRepository {
             ]))
         try Task.checkCancellation()
         guard case .object = result, case .object = result["thread"] else {
-            throw AppServerFailure(message: "Codex thread/read 响应格式不受支持，无法读取会话信息。")
+            throw AppServerFailure(message: L10n.string("Codex thread/read 响应格式不受支持，无法读取会话信息。"))
         }
         let thread = result["thread"]
         guard let identifier = thread["id"].string, !identifier.isEmpty,
@@ -53,10 +53,11 @@ public actor SessionRepository {
             let createdAt = thread["createdAt"].number, createdAt.isFinite,
             let updatedAt = thread["updatedAt"].number, updatedAt.isFinite
         else {
-            throw AppServerFailure(message: "Codex API 返回的会话缺少必要字段，请检查 CLI 版本。")
+            throw AppServerFailure(message: L10n.string("Codex API 返回的会话缺少必要字段，请检查 CLI 版本。"))
         }
         guard identifier == id else {
-            throw AppServerFailure(message: "Codex thread/read 返回的会话 ID 与请求不一致，无法读取会话信息。")
+            throw AppServerFailure(
+                message: L10n.string("Codex thread/read 返回的会话 ID 与请求不一致，无法读取会话信息。"))
         }
         let name = thread["name"].string?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let title = name.isEmpty ? String((thread["preview"].string ?? "").prefix(100)) : name
@@ -68,39 +69,43 @@ public actor SessionRepository {
 
     public func archiveSession(id: String) async throws {
         guard !id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-            throw AppServerFailure(message: "缺少要归档的会话 ID。")
+            throw AppServerFailure(message: L10n.string("缺少要归档的会话 ID。"))
         }
         try Task.checkCancellation()
         let result = try await client.request(method: "thread/archive", params: .object(["threadId": .string(id)]))
         guard case .object = result else {
-            throw AppServerFailure(message: "Codex thread/archive 响应格式不受支持，无法确认归档结果，请刷新会话列表。")
+            throw AppServerFailure(
+                message: L10n.string("Codex thread/archive 响应格式不受支持，无法确认归档结果，请刷新会话列表。"))
         }
     }
 
     public func unarchiveSession(id: String) async throws -> SessionRecord {
         guard !id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-            throw AppServerFailure(message: "缺少要取消归档的会话 ID。")
+            throw AppServerFailure(message: L10n.string("缺少要取消归档的会话 ID。"))
         }
         try Task.checkCancellation()
         let result = try await client.request(method: "thread/unarchive", params: .object(["threadId": .string(id)]))
         guard case .object = result, case .object = result["thread"] else {
-            throw AppServerFailure(message: "Codex thread/unarchive 响应格式不受支持，无法确认取消归档结果，请刷新会话列表。")
+            throw AppServerFailure(
+                message: L10n.string("Codex thread/unarchive 响应格式不受支持，无法确认取消归档结果，请刷新会话列表。"))
         }
         let session = try CodexAPIMapper.thread(result["thread"], archived: false)
         guard session.id == id else {
-            throw AppServerFailure(message: "Codex thread/unarchive 返回的会话 ID 与请求不一致，无法确认取消归档结果，请刷新会话列表。")
+            throw AppServerFailure(
+                message: L10n.string("Codex thread/unarchive 返回的会话 ID 与请求不一致，无法确认取消归档结果，请刷新会话列表。"))
         }
         return session
     }
 
     public func deleteSession(id: String) async throws {
         guard !id.isEmpty else {
-            throw AppServerFailure(message: "缺少要删除的会话 ID。")
+            throw AppServerFailure(message: L10n.string("缺少要删除的会话 ID。"))
         }
         try Task.checkCancellation()
         let result = try await client.request(method: "thread/delete", params: .object(["threadId": .string(id)]))
         guard case .object = result else {
-            throw AppServerFailure(message: "Codex thread/delete 响应格式不受支持，无法确认删除结果，请刷新会话列表。")
+            throw AppServerFailure(
+                message: L10n.string("Codex thread/delete 响应格式不受支持，无法确认删除结果，请刷新会话列表。"))
         }
     }
 
@@ -124,7 +129,7 @@ public actor SessionRepository {
                 }
                 let result = try await client.request(method: "thread/list", params: .object(params))
                 guard case .array(let data) = result["data"] else {
-                    throw AppServerFailure(message: "Codex thread/list 响应格式不受支持。")
+                    throw AppServerFailure(message: L10n.string("Codex thread/list 响应格式不受支持。"))
                 }
                 for value in data {
                     let record = try CodexAPIMapper.thread(value, archived: archived)
@@ -132,7 +137,7 @@ public actor SessionRepository {
                 }
                 cursor = result["nextCursor"].string
                 if let cursor, !seenCursors.insert(cursor).inserted {
-                    throw AppServerFailure(message: "Codex 返回了重复的会话分页游标，请手动重试。")
+                    throw AppServerFailure(message: L10n.string("Codex 返回了重复的会话分页游标，请手动重试。"))
                 }
             } while cursor != nil
         }
@@ -144,7 +149,7 @@ public actor SessionRepository {
         async throws -> TranscriptPage
     {
         guard session.historyMode == "paginated" else {
-            throw AppServerFailure(message: "当前 Codex 历史格式不支持单页读取：\(session.historyMode)。")
+            throw AppServerFailure(message: L10n.string("当前 Codex 历史格式不支持单页读取：%@。", session.historyMode))
         }
         let page = try await fetchTranscriptPage(for: session.id, includeTools: includeTools, cursor: cursor)
         return TranscriptPage(messages: page.messages.reversed(), nextCursor: page.nextCursor)
@@ -161,16 +166,16 @@ public actor SessionRepository {
         let result = try await client.request(method: "thread/items/list", params: .object(params))
         try Task.checkCancellation()
         guard case .array(let entries) = result["data"] else {
-            throw AppServerFailure(message: "Codex thread/items/list 响应格式不受支持。")
+            throw AppServerFailure(message: L10n.string("Codex thread/items/list 响应格式不受支持。"))
         }
         let nextCursor: String?
         switch result["nextCursor"] {
         case .null: nextCursor = nil
         case .string(let value): nextCursor = value
-        default: throw AppServerFailure(message: "Codex thread/items/list 分页游标格式不受支持。")
+        default: throw AppServerFailure(message: L10n.string("Codex thread/items/list 分页游标格式不受支持。"))
         }
         if let nextCursor, nextCursor == cursor {
-            throw AppServerFailure(message: "Codex 返回了重复的消息分页游标，请手动重试。")
+            throw AppServerFailure(message: L10n.string("Codex 返回了重复的消息分页游标，请手动重试。"))
         }
         var messages: [SessionMessage] = []
         var seenIDs: Set<String> = []
@@ -198,7 +203,7 @@ public actor SessionRepository {
                     "threadId": .string(session.id), "includeTurns": .bool(true),
                 ]))
             guard case .array(let turns) = result["thread"]["turns"] else {
-                throw AppServerFailure(message: "Codex thread/read 响应格式不受支持。")
+                throw AppServerFailure(message: L10n.string("Codex thread/read 响应格式不受支持。"))
             }
             let messages = turns.flatMap { turn in
                 turn["items"].array.compactMap { item in
@@ -211,7 +216,8 @@ public actor SessionRepository {
                 messages: Array(messages.suffix(boundedLimit)), hasEarlierMessages: messages.count > boundedLimit)
         }
         guard session.historyMode == "paginated" else {
-            throw AppServerFailure(message: "当前 Codex 历史格式尚未受支持：\(session.historyMode)。请更新应用后再读取。")
+            throw AppServerFailure(
+                message: L10n.string("当前 Codex 历史格式尚未受支持：%@。请更新应用后再读取。", session.historyMode))
         }
         var messages: [SessionMessage] = []
         var cursor: String?
@@ -225,12 +231,14 @@ public actor SessionRepository {
             }
             cursor = page.nextCursor
             if let cursor, !seenCursors.insert(cursor).inserted {
-                throw AppServerFailure(message: "Codex 返回了重复的消息分页游标，请手动重试。")
+                throw AppServerFailure(message: L10n.string("Codex 返回了重复的消息分页游标，请手动重试。"))
             }
             pages += 1
         } while cursor != nil && messages.count < boundedLimit && pages < 200
         var warnings: [String] = []
-        if pages >= 200 && cursor != nil { warnings.append("当前已读取 20,000 项历史记录。更早的内容请在 Codex 中查看。") }
+        if pages >= 200 && cursor != nil {
+            warnings.append(L10n.string("当前已读取 20,000 项历史记录。更早的内容请在 Codex 中查看。"))
+        }
         return Transcript(
             messages: Array(messages.prefix(boundedLimit).reversed()),
             hasEarlierMessages: cursor != nil || messages.count > boundedLimit, warnings: warnings)

@@ -161,7 +161,8 @@ final class SessionDeletionTests: XCTestCase {
         await store.confirmSessionDeletion(try XCTUnwrap(store.pendingSessionDeletion))
 
         XCTAssertEqual(store.sessions.map(\.id), [survivor.id])
-        XCTAssertEqual(store.projects.map(\.path), [survivor.projectPath])
+        XCTAssertEqual(Set(store.projects.map(\.path)), [root.projectPath, survivor.projectPath])
+        XCTAssertEqual(store.projects.first { $0.path == root.projectPath }?.sessionCount, 0)
         XCTAssertEqual(store.preferences.favoriteSessions, [survivor.id, "unseen-favorite"])
         XCTAssertEqual(store.preferences.favoriteProjects, [survivor.projectPath])
         XCTAssertEqual(store.navigation, .scope(.all))
@@ -173,6 +174,7 @@ final class SessionDeletionTests: XCTestCase {
         XCTAssertEqual(store.toast, "会话已永久删除")
         let saved = try PreferencesFile(url: fixture.preferencesURL).load()
         XCTAssertEqual(saved.favoriteSessions, [survivor.id, "unseen-favorite"])
+        XCTAssertTrue(saved.knownProjects.contains(root.projectPath))
         XCTAssertEqual(saved.selectedSessionID, survivor.id)
         XCTAssertNil(saved.selectedProject)
 

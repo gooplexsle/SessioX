@@ -13,9 +13,9 @@ enum AppAppearance: String, CaseIterable, Identifiable, Hashable {
     var id: String { rawValue }
     var title: String {
         switch self {
-        case .system: return "跟随系统"
-        case .light: return "浅色"
-        case .dark: return "深色"
+        case .system: return L10n.string("跟随系统")
+        case .light: return L10n.string("浅色")
+        case .dark: return L10n.string("深色")
         }
     }
     var nativeAppearance: NSAppearance? {
@@ -132,8 +132,8 @@ final class AppStore: ObservableObject {
     private var displayedTranscriptKey: TranscriptCacheKey?
     private var currentTranscript: CachedTranscript?
     private var toastTask: Task<Void, Never>?
-    private var hasRecordedAppServerResponse = false
-    private var projectLayoutSignatures: [String: Set<String>] = [:]
+    private let diagnostics: AppDiagnostics
+    private let terminalLauncher: TerminalLauncher
 
     init(
         repository: SessionRepository? = nil, preferencesURL: URL? = nil, demo: Bool? = nil,
@@ -142,18 +142,22 @@ final class AppStore: ObservableObject {
         let demoMode = demo ?? ProcessInfo.processInfo.arguments.contains("--demo")
         isDemo = demoMode
         self.diagnosticLog = demoMode ? nil : diagnosticLog
+        diagnostics = AppDiagnostics(log: demoMode ? nil : diagnosticLog)
         let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("CodexSessions", isDirectory: true)
-        preferencesFile = PreferencesFile(url: preferencesURL ?? support.appendingPathComponent("preferences.json"))
+        let preferencesLocation = preferencesURL ?? support.appendingPathComponent("preferences.json")
+        preferencesFile = PreferencesFile(url: preferencesLocation)
+        terminalLauncher = TerminalLauncher(preferencesURL: preferencesLocation)
         self.repository = repository
-        var startupError: String?
+        var startupError: Error?
         var startupErrorFields: [String: String]?
         if !isDemo {
             do { preferences = try preferencesFile.load() } catch {
-                startupError = "应用偏好无法读取，已使用默认设置。原文件保持不变。\(error.localizedDescription)"
-                startupErrorFields = Self.diagnosticErrorFields(error)
+                startupError = error
+                startupErrorFields = AppDiagnostics.errorFields(error)
             }
         }
+        L10n.setLanguage(preferences.language)
         preferences.appearance = (AppAppearance(rawValue: preferences.appearance) ?? .system).rawValue
         if let project = preferences.selectedProject {
             navigation = .project(project)
@@ -161,8 +165,10 @@ final class AppStore: ObservableObject {
             navigation = .scope(SessionScope(rawValue: preferences.scope) ?? .all)
         }
         selectedSessionID = preferences.selectedSessionID
-        errorMessage = startupError
-        recordStartupDiagnostics()
+        errorMessage = startupError.map {
+            L10n.string("应用偏好无法读取，已使用默认设置。原文件保持不变。%@", $0.localizedDescription)
+        }
+        diagnostics.recordStartup(appearance: appearance.rawValue)
         if let startupErrorFields {
             self.diagnosticLog?.record("preferences.load_failure", fields: startupErrorFields)
         }
@@ -194,7 +200,7 @@ final class AppStore: ObservableObject {
     var projects: [ProjectRecord] {
         SessionQuery.projects(
             sessions: sessions, favorites: preferences.favoriteProjects,
-            showSubagents: preferences.showSubagents
+            showSubagents: preferences.showSubagents, knownProjects: preferences.knownProjects
         )
         .filter { !isProjectRemoved($0.path) }
     }
@@ -205,6 +211,7 @@ final class AppStore: ObservableObject {
     var isMutatingSession: Bool { isDeletingSession || archivingSessionID != nil || isRefreshingAfterDeletion }
     var canDeleteSession: Bool { !isMutatingSession && !isLoading && !isLaunching }
     var canArchiveSession: Bool { canDeleteSession }
+    var canAddProject: Bool { !isLoading && !isMutatingSession }
     var supportsBatchSelection: Bool { selectedProject != nil || scope == .archived }
     var canBatchSelect: Bool { supportsBatchSelection && canDeleteSession }
     var pageTitle: String { selectedProject.map { URL(fileURLWithPath: $0).lastPathComponent } ?? scope.title }
@@ -212,6 +219,7 @@ final class AppStore: ObservableObject {
         sessions.filter { !$0.isArchived && (preferences.showSubagents || !$0.isSubagent) }.count
     }
     var appearance: AppAppearance { AppAppearance(rawValue: preferences.appearance) ?? .system }
+    var language: AppLanguage { preferences.language }
     var canExportDiagnostics: Bool {
         diagnosticLog != nil && !isDeletionInteractionLocked && !isExportingDiagnostics
     }
@@ -220,6 +228,13 @@ final class AppStore: ObservableObject {
         guard !isDeletionInteractionLocked, preferences.appearance != appearance.rawValue else { return }
         preferences.appearance = appearance.rawValue
         diagnosticLog?.record("appearance.changed", fields: ["preference": appearance.rawValue])
+        savePreferences()
+    }
+
+    func setLanguage(_ language: AppLanguage) {
+        guard !isDeletionInteractionLocked, preferences.language != language else { return }
+        L10n.setLanguage(language)
+        preferences.language = language
         savePreferences()
     }
 
@@ -239,7 +254,7 @@ final class AppStore: ObservableObject {
         let request = UUID()
         refreshRequest = request
         isLoading = true
-        recordRefreshStarted(reason: "launch_or_manual", showSubagents: preferences.showSubagents)
+        diagnostics.recordRefreshStarted(reason: "launch_or_manual", showSubagents: preferences.showSubagents)
         defer { if refreshRequest == request { isLoading = false } }
         do {
             if isDemo {
@@ -252,6 +267,7 @@ final class AppStore: ObservableObject {
                 recordThreadListResult(snapshot, connection: sourceConnection)
                 guard refreshRequest == request, connectionID == sourceConnection, !Task.isCancelled else { return }
                 sessions = mergedSessions(from: snapshot, since: eventRevision)
+                rememberProjects(from: sessions)
                 warnings = snapshot.warnings
             }
             lastRefreshed = Date()
@@ -263,130 +279,31 @@ final class AppStore: ObservableObject {
         } catch is CancellationError {
             diagnosticLog?.record("session.refresh.cancelled", fields: ["reason": "launch_or_manual"])
         } catch {
-            recordRefreshFailure(error, reason: "launch_or_manual")
+            diagnostics.recordRefreshFailure(error, reason: "launch_or_manual")
             guard refreshRequest == request else { return }
             errorMessage = error.localizedDescription
         }
     }
 
-    private func recordStartupDiagnostics() {
-        guard let diagnosticLog else { return }
-        let system = ProcessInfo.processInfo.operatingSystemVersion
-        #if arch(arm64)
-            let architecture = "arm64"
-        #elseif arch(x86_64)
-            let architecture = "x86_64"
-        #else
-            let architecture = "other"
-        #endif
-        diagnosticLog.record(
-            "app.startup",
-            fields: [
-                "app_version": Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
-                    ?? "unknown",
-                "app_build": Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "unknown",
-                "os_version": "\(system.majorVersion).\(system.minorVersion).\(system.patchVersion)",
-                "cpu_architecture": architecture,
-                "cpu_count": String(ProcessInfo.processInfo.processorCount),
-                "appearance_preference": appearance.rawValue,
-                "effective_appearance": NSApp?.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
-                    ? "dark" : "light",
-                "screen_scale": String(Double(NSScreen.main?.backingScaleFactor ?? 0)),
-            ])
-    }
-
-    private func recordRefreshStarted(reason: String, showSubagents: Bool) {
-        diagnosticLog?.record(
-            "session.refresh.start", fields: ["reason": reason, "show_subagents": String(showSubagents)])
-    }
-
     private func recordThreadListResult(_ snapshot: SessionSnapshot, connection: UUID) {
-        guard let diagnosticLog, connection == connectionID else { return }
-        if client != nil, !hasRecordedAppServerResponse {
-            hasRecordedAppServerResponse = true
-            diagnosticLog.record("appserver.ready", fields: ["evidence": "thread_list_success"])
-        }
-        diagnosticLog.record(
-            "api.thread_list.success",
-            fields: [
-                "count": String(snapshot.sessions.count),
-                "active_count": String(snapshot.sessions.filter { !$0.isArchived }.count),
-                "archived_count": String(snapshot.sessions.filter(\.isArchived).count),
-                "subagent_count": String(snapshot.sessions.filter(\.isSubagent).count),
-                "warning_count": String(snapshot.warnings.count),
-            ])
+        guard connection == connectionID else { return }
+        diagnostics.recordThreadListResult(snapshot, hasClient: client != nil)
     }
 
     private func recordSessionDiagnostics(reason: String) {
-        guard let diagnosticLog else { return }
+        guard diagnosticLog != nil else { return }
         let allProjects = SessionQuery.projects(
-            sessions: sessions, favorites: preferences.favoriteProjects, showSubagents: preferences.showSubagents)
-        let hiddenCount = allProjects.filter { isProjectRemoved($0.path) }.count
-        diagnosticLog.record(
-            "session.refresh.success",
-            fields: [
-                "reason": reason,
-                "count": String(sessions.count),
-                "project_count": String(allProjects.count),
-                "visible_project_count": String(allProjects.count - hiddenCount),
-                "hidden_project_count": String(hiddenCount),
-                "archived_count": String(sessions.filter(\.isArchived).count),
-                "visible_session_count": String(visibleSessions.count),
-                "project_entries_logged": String(min(allProjects.count, 100)),
-            ])
-        let groupedSessions = Dictionary(grouping: sessions, by: \.projectPath)
-        for project in allProjects.prefix(100) {
-            let records = groupedSessions[project.path] ?? []
-            diagnosticLog.record(
-                "session.project_summary",
-                fields: [
-                    "project_token": diagnosticLog.projectToken(for: project.path),
-                    "name_length": String(project.name.count),
-                    "path_length": String(project.path.count),
-                    "active_count": String(records.filter { !$0.isArchived }.count),
-                    "archived_count": String(records.filter(\.isArchived).count),
-                    "exists": String(project.exists),
-                    "hidden": String(isProjectRemoved(project.path)),
-                ])
-        }
-    }
-
-    private func recordRefreshFailure(_ error: Error, reason: String) {
-        var fields = Self.diagnosticErrorFields(error)
-        fields["reason"] = reason
-        diagnosticLog?.record("session.refresh.failure", fields: fields)
-    }
-
-    private static func diagnosticErrorFields(_ error: Error) -> [String: String] {
-        var fields = ["error_type": String(reflecting: type(of: error))]
-        if let code = (error as? AppServerFailure)?.code { fields["rpc_code"] = String(code) }
-        return fields
+            sessions: sessions, favorites: preferences.favoriteProjects, showSubagents: preferences.showSubagents,
+            knownProjects: preferences.knownProjects)
+        diagnostics.recordSessions(
+            reason: reason, sessions: sessions, projects: allProjects,
+            hiddenProjectPaths: Set(allProjects.filter { isProjectRemoved($0.path) }.map(\.path)),
+            visibleSessionCount: visibleSessions.count)
     }
 
     func recordProjectLayout(project: ProjectRecord, rowSize: CGSize, textSize: CGSize, colorScheme: String) {
-        guard let diagnosticLog else { return }
-        let token = diagnosticLog.projectToken(for: project.path)
-        guard projectLayoutSignatures[token] != nil || projectLayoutSignatures.count < 100 else { return }
-        let fields = [
-            "project_token": token,
-            "name_length": String(project.name.count),
-            "path_length": String(project.path.count),
-            "row_width": Self.diagnosticDimension(rowSize.width),
-            "row_height": Self.diagnosticDimension(rowSize.height),
-            "text_width": Self.diagnosticDimension(textSize.width),
-            "text_height": Self.diagnosticDimension(textSize.height),
-            "color_scheme": ["light", "dark"].contains(colorScheme) ? colorScheme : "unknown",
-        ]
-        let signature = fields.keys.sorted().compactMap { fields[$0] }.joined(separator: "|")
-        var signatures = projectLayoutSignatures[token] ?? []
-        guard signatures.count < 8, signatures.insert(signature).inserted else { return }
-        projectLayoutSignatures[token] = signatures
-        diagnosticLog.record("sidebar.project_layout", fields: fields)
-    }
-
-    private static func diagnosticDimension(_ value: CGFloat) -> String {
-        guard value.isFinite, value >= 0, value <= 1_000_000 else { return "invalid" }
-        return String(Int(value.rounded()))
+        diagnostics.recordProjectLayout(
+            project: project, rowSize: rowSize, textSize: textSize, colorScheme: colorScheme)
     }
 
     func navigate(_ selection: SidebarSelection) {
@@ -553,7 +470,7 @@ final class AppStore: ObservableObject {
 
     func requestSessionDeletion(_ session: SessionRecord) {
         guard !isDemo else {
-            showToast("演示模式不删除真实会话")
+            showToast(L10n.string("演示模式不删除真实会话"))
             return
         }
         guard canDeleteSession, errorMessage == nil,
@@ -748,7 +665,7 @@ final class AppStore: ObservableObject {
 
     func requestBatchSessionDeletion() {
         guard !isDemo else {
-            showToast("演示模式不删除真实会话")
+            showToast(L10n.string("演示模式不删除真实会话"))
             return
         }
         guard canBatchSelect, isBatchSelecting, errorMessage == nil else { return }
@@ -771,7 +688,7 @@ final class AppStore: ObservableObject {
         pendingSessionDeletion = nil
         let repository: SessionRepository
         do { repository = try connectedRepository() } catch {
-            errorMessage = "删除会话失败：\(error.localizedDescription)"
+            errorMessage = L10n.string("删除会话失败：%@", error.localizedDescription)
             return
         }
         let sourceConnection = connectionID
@@ -811,11 +728,11 @@ final class AppStore: ObservableObject {
                 continue
             }
             if Task.isCancelled {
-                failures.append("操作已中断，尚未请求的会话保持原样。")
+                failures.append(L10n.string("操作已中断，尚未请求的会话保持原样。"))
                 break
             }
             deletingSessionID = target.id
-            deletionProgressText = "正在删除 \(index + 1)/\(targets.count)"
+            deletionProgressText = L10n.string("正在删除 %ld/%ld", index + 1, targets.count)
             deletionAwaitingReply = true
             do {
                 try await repository.deleteSession(id: target.id)
@@ -843,7 +760,7 @@ final class AppStore: ObservableObject {
                     var uncertainBaseline = baseline
                     uncertainBaseline.outcomeUnknown = true
                     mergeDeletionBaseline(uncertainBaseline)
-                    unknownDetail = error is CancellationError ? "请求已中断。" : error.localizedDescription
+                    unknownDetail = error is CancellationError ? L10n.string("请求已中断。") : error.localizedDescription
                     break
                 }
             }
@@ -852,18 +769,20 @@ final class AppStore: ObservableObject {
         if let unknownDetail {
             let summary =
                 activeDeletionProgress?.summary(deletedIDs: deletedSessionIDs, uncertainID: deletingSessionID) ?? ""
-            presentDeletionRecovery(.outcomeUnknown, message: "无法确认删除结果，请先刷新会话列表。\(summary)\(unknownDetail)")
+            presentDeletionRecovery(
+                .outcomeUnknown,
+                message: L10n.string("无法确认删除结果，请先刷新会话列表。%@%@", summary, unknownDetail))
             preserveAttachedThreadDeletionDetails(blockingAttachedThreadIDs, connectionID: sourceConnection)
             return
         }
         guard confirmedCount > 0 else {
-            errorMessage = "删除会话失败：" + failures.joined(separator: "\n")
+            errorMessage = L10n.string("删除会话失败：%@", failures.joined(separator: "\n"))
             preserveAttachedThreadDeletionDetails(blockingAttachedThreadIDs, connectionID: sourceConnection)
             return
         }
         do {
-            deletionProgressText = "正在更新会话列表"
-            recordRefreshStarted(reason: "post_delete", showSubagents: true)
+            deletionProgressText = L10n.string("正在更新会话列表")
+            diagnostics.recordRefreshStarted(reason: "post_delete", showSubagents: true)
             let eventRevision = sessionEventRevision
             let snapshot = try await repository.loadSessions(showSubagents: true)
             recordThreadListResult(snapshot, connection: sourceConnection)
@@ -873,21 +792,30 @@ final class AppStore: ObservableObject {
             if failures.isEmpty {
                 showToast(
                     confirmation.isAttachedThread
-                        ? "此附属会话已永久删除，可再次删除原会话" : targets.count == 1 ? "会话已永久删除" : "已删除 \(confirmedCount) 个所选会话")
+                        ? L10n.string("此附属会话已永久删除，可再次删除原会话")
+                        : targets.count == 1
+                            ? L10n.string("会话已永久删除")
+                            : L10n.string("已删除 %ld 个所选会话", confirmedCount))
             } else {
                 errorMessage =
-                    "已删除 \(confirmedCount) 个所选会话，\(failures.count) 项删除失败：\n" + failures.joined(separator: "\n")
+                    L10n.string(
+                        "已删除 %ld 个所选会话，%ld 项删除失败：\n%@",
+                        confirmedCount, failures.count, failures.joined(separator: "\n"))
                 preserveAttachedThreadDeletionDetails(blockingAttachedThreadIDs, connectionID: sourceConnection)
             }
         } catch {
-            recordRefreshFailure(error, reason: "post_delete")
+            diagnostics.recordRefreshFailure(error, reason: "post_delete")
             guard deletionRequest == request, connectionID == sourceConnection else { return }
-            warnings = ["会话已删除，但列表尚未完全更新。请手动刷新以确认派生子会话。"]
-            let summary = targets.count == 1 ? "" : "已确认删除 \(confirmedCount) 项，明确失败 \(failures.count) 项。"
+            warnings = [L10n.string("会话已删除，但列表尚未完全更新。请手动刷新以确认派生子会话。")]
+            let summary =
+                targets.count == 1
+                ? ""
+                : L10n.string("已确认删除 %ld 项，明确失败 %ld 项。", confirmedCount, failures.count)
             let attachedFailures = blockingAttachedThreadIDs.isEmpty ? "" : "\n" + failures.joined(separator: "\n")
             presentDeletionRecovery(
                 .deletedNeedsRefresh,
-                message: "会话已删除，但列表刷新失败：\(summary)\(error.localizedDescription)\(attachedFailures)")
+                message: L10n.string(
+                    "会话已删除，但列表刷新失败：%@%@%@", summary, error.localizedDescription, attachedFailures))
             preserveAttachedThreadDeletionDetails(blockingAttachedThreadIDs, connectionID: sourceConnection)
         }
     }
@@ -895,6 +823,7 @@ final class AppStore: ObservableObject {
     private func removeDeletedSessions(_ identifiers: Set<String>) {
         deletedSessionIDs.formUnion(identifiers)
         for identifier in identifiers { sessionEventOverlays.removeValue(forKey: identifier) }
+        rememberProjects(from: sessions)
         guard
             sessions.contains(where: { identifiers.contains($0.id) })
                 || !preferences.favoriteSessions.isDisjoint(with: identifiers)
@@ -923,11 +852,11 @@ final class AppStore: ObservableObject {
         let request = UUID()
         refreshRequest = request
         isRefreshingAfterDeletion = true
-        deletionProgressText = "正在更新会话列表"
+        deletionProgressText = L10n.string("正在更新会话列表")
         isLoading = true
         errorMessage = nil
         cancelTranscriptRequest()
-        recordRefreshStarted(reason: "deletion_recovery", showSubagents: true)
+        diagnostics.recordRefreshStarted(reason: "deletion_recovery", showSubagents: true)
         defer {
             if refreshRequest == request {
                 isRefreshingAfterDeletion = false
@@ -946,13 +875,15 @@ final class AppStore: ObservableObject {
             guard refreshRequest == request, connectionID == sourceConnection, !Task.isCancelled else { return }
             acceptCompleteSnapshot(snapshot, since: eventRevision)
             recordSessionDiagnostics(reason: "deletion_recovery")
-            showToast("会话列表已更新")
+            showToast(L10n.string("会话列表已更新"))
         } catch {
-            recordRefreshFailure(error, reason: "deletion_recovery")
+            diagnostics.recordRefreshFailure(error, reason: "deletion_recovery")
             guard refreshRequest == request else { return }
             let recovery: SessionDeletionRecovery =
                 deletionRecoveryBaseline?.outcomeUnknown == true ? .outcomeUnknown : .deletedNeedsRefresh
-            presentDeletionRecovery(recovery, message: "会话列表刷新失败，尚未重新发送删除请求。\(error.localizedDescription)")
+            presentDeletionRecovery(
+                recovery,
+                message: L10n.string("会话列表刷新失败，尚未重新发送删除请求。%@", error.localizedDescription))
         }
     }
 
@@ -978,10 +909,16 @@ final class AppStore: ObservableObject {
             deletedSessionIDs.formUnion(missingIDs)
             preferences.favoriteSessions.subtract(missingIDs)
             preferences.favoriteProjects.subtract(baseline.projectPaths.subtracting(remainingProjects))
+            if let path = selectedProject, baseline.projectPaths.contains(ProjectPath.canonical(path)),
+                !remainingProjects.contains(ProjectPath.canonical(path))
+            {
+                navigation = .scope(.all)
+            }
         }
         deletionRecoveryBaseline = nil
         sessionDeletionRecovery = nil
         sessions = records
+        rememberProjects(from: sessions)
         warnings = snapshot.warnings
         lastRefreshed = Date()
         clearTranscriptHistory()
@@ -1006,6 +943,20 @@ final class AppStore: ObservableObject {
         }
     }
 
+    private func rememberProjects(from sessions: [SessionRecord]) {
+        guard !isDemo else { return }
+        let paths = Set(
+            SessionQuery.projects(
+                sessions: sessions, favorites: [], showSubagents: preferences.showSubagents
+            ).map { ProjectPath.canonical($0.path) })
+        let newPaths = paths.subtracting(preferences.knownProjects)
+        guard !newPaths.isEmpty else { return }
+        var updatedPreferences = preferences
+        updatedPreferences.knownProjects.formUnion(newPaths)
+        preferences = updatedPreferences
+        savePreferences()
+    }
+
     private func recordSessionEvent(_ session: SessionRecord) {
         guard !deletedSessionIDs.contains(session.id) else { return }
         sessionEventRevision += 1
@@ -1019,6 +970,7 @@ final class AppStore: ObservableObject {
         } else {
             sessions.append(current)
         }
+        rememberProjects(from: [current])
         reconcileSelection()
     }
 
@@ -1035,13 +987,14 @@ final class AppStore: ObservableObject {
             } else {
                 sessions.append(current)
             }
+            rememberProjects(from: [current])
         }
         reconcileSelection()
     }
 
     func setSessionArchived(_ session: SessionRecord, archived: Bool) async {
         guard !isDemo else {
-            showToast("演示模式不修改真实会话")
+            showToast(L10n.string("演示模式不修改真实会话"))
             return
         }
         guard canArchiveSession, let current = sessions.first(where: { $0.id == session.id }),
@@ -1069,7 +1022,7 @@ final class AppStore: ObservableObject {
                 refreshRevision += 1
             }
         }
-        let action = archived ? "归档" : "取消归档"
+        let action = archived ? L10n.string("归档") : L10n.string("取消归档")
         archiveAwaitingReply = true
         do {
             if archived {
@@ -1085,28 +1038,28 @@ final class AppStore: ObservableObject {
             }
             persistSelection()
             do {
-                recordRefreshStarted(reason: "post_archive", showSubagents: true)
+                diagnostics.recordRefreshStarted(reason: "post_archive", showSubagents: true)
                 let eventRevision = sessionEventRevision
                 let snapshot = try await repository.loadSessions(showSubagents: true)
                 recordThreadListResult(snapshot, connection: sourceConnection)
                 guard archiveRequest == request, connectionID == sourceConnection else { return }
                 acceptCompleteSnapshot(snapshot, since: eventRevision)
                 recordSessionDiagnostics(reason: "post_archive")
-                showToast("会话已\(action)")
+                showToast(L10n.string("会话已%@", action))
             } catch {
-                recordRefreshFailure(error, reason: "post_archive")
+                diagnostics.recordRefreshFailure(error, reason: "post_archive")
                 guard archiveRequest == request, connectionID == sourceConnection else { return }
-                warnings = ["目标会话已\(action)，请刷新列表以核对其他会话状态。"]
-                errorMessage = "会话已\(action)，但列表刷新失败：\(error.localizedDescription)"
+                warnings = [L10n.string("目标会话已%@，请刷新列表以核对其他会话状态。", action)]
+                errorMessage = L10n.string("会话已%@，但列表刷新失败：%@", action, error.localizedDescription)
             }
         } catch {
             guard archiveRequest == request, connectionID == sourceConnection else { return }
             archiveAwaitingReply = false
             if let failure = error as? AppServerFailure, failure.code != nil {
-                errorMessage = "\(action)会话失败：\(error.localizedDescription)"
+                errorMessage = L10n.string("%@会话失败：%@", action, error.localizedDescription)
             } else {
-                let detail = error is CancellationError ? "请求已中断。" : error.localizedDescription
-                errorMessage = "无法确认\(action)结果，请先刷新会话列表。\(detail)"
+                let detail = error is CancellationError ? L10n.string("请求已中断。") : error.localizedDescription
+                errorMessage = L10n.string("无法确认%@结果，请先刷新会话列表。%@", action, detail)
             }
         }
     }
@@ -1143,6 +1096,42 @@ final class AppStore: ObservableObject {
             preferences.favoriteProjects.insert(path)
         }
         savePreferences()
+    }
+
+    func chooseProjectFolder() {
+        guard canAddProject else { return }
+        let panel = NSOpenPanel()
+        panel.title = L10n.string("添加项目")
+        panel.message = L10n.string("选择项目文件夹，添加后即可新建 Codex 会话。")
+        panel.prompt = L10n.string("添加")
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.allowsMultipleSelection = false
+        guard panel.runModal() == .OK, canAddProject, let url = panel.url else { return }
+        addProject(url.path)
+    }
+
+    func addProject(_ path: String) {
+        guard canAddProject else { return }
+        var isDirectory: ObjCBool = false
+        guard !path.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+            FileManager.default.fileExists(
+                atPath: ProjectPath.canonical(path), isDirectory: &isDirectory), isDirectory.boolValue
+        else {
+            errorMessage = L10n.string("请选择有效的项目文件夹。")
+            return
+        }
+        let canonicalPath = ProjectPath.canonical(path)
+        var updatedPreferences = preferences
+        updatedPreferences.knownProjects.insert(canonicalPath)
+        updatedPreferences.removedProjects = Set(
+            updatedPreferences.removedProjects.filter { ProjectPath.canonical($0) != canonicalPath })
+        preferences = updatedPreferences
+        navigation = .project(canonicalPath)
+        search = ""
+        showArchivedInProject = false
+        reconcileSelection()
+        persistSelection()
     }
 
     func isProjectRemoved(_ path: String) -> Bool {
@@ -1194,13 +1183,13 @@ final class AppStore: ObservableObject {
     func revealProject(_ path: String) {
         guard !isDeletionInteractionLocked else { return }
         guard FileManager.default.fileExists(atPath: path) else {
-            errorMessage = "项目文件夹已不存在：\(path)。你仍然可以查看已保存的对话。"
+            errorMessage = L10n.string("项目文件夹已不存在：%@。你仍然可以查看已保存的对话。", path)
             return
         }
         NSWorkspace.shared.selectFile(nil, inFileViewerRootedAtPath: path)
     }
 
-    func copy(_ value: String, message: String = "已复制") {
+    func copy(_ value: String, message: String = L10n.string("已复制")) {
         guard !isDeletionInteractionLocked else { return }
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(value, forType: .string)
@@ -1221,7 +1210,7 @@ final class AppStore: ObservableObject {
         guard let path = selectedProject ?? selectedSession?.projectPath,
             projects.contains(where: { $0.path == path })
         else {
-            errorMessage = "请先在终端使用 Codex 创建会话，然后刷新并选择已有项目。"
+            errorMessage = L10n.string("请先添加或选择项目，再新建 Codex 会话。")
             return
         }
         launch(projectPath: path)
@@ -1243,25 +1232,25 @@ final class AppStore: ObservableObject {
         copy(
             TerminalCommand.copiedResumeCommand(
                 projectPath: session.projectPath, sessionID: session.id,
-                codexHome: customHome, executable: executable), message: "已复制继续会话命令")
+                codexHome: customHome, executable: executable), message: L10n.string("已复制继续会话命令"))
     }
 
     func applySettings(home: String, executable: String, showSubagents: Bool, terminal: TerminalApplication) async {
         guard !isDeletionInteractionLocked else { return }
         guard !isMutatingSession, !isLoading else {
-            errorMessage = "正在更新会话，请等待操作结束后再保存设置。"
+            errorMessage = L10n.string("正在更新会话，请等待操作结束后再保存设置。")
             return
         }
         let trimmedHome = home.trimmingCharacters(in: .whitespacesAndNewlines)
         let expandedHome = (trimmedHome as NSString).expandingTildeInPath
         if !expandedHome.isEmpty && !expandedHome.hasPrefix("/") {
-            errorMessage = "Codex 数据目录需要使用绝对路径，或以 ~/ 开头。"
+            errorMessage = L10n.string("Codex 数据目录需要使用绝对路径，或以 ~/ 开头。")
             return
         }
         let expandedExecutable = (executable.trimmingCharacters(in: .whitespacesAndNewlines) as NSString)
             .expandingTildeInPath
         if !expandedExecutable.isEmpty && !FileManager.default.isExecutableFile(atPath: expandedExecutable) {
-            errorMessage = "所选 Codex CLI 不可执行，请选择 codex 可执行文件。"
+            errorMessage = L10n.string("所选 Codex CLI 不可执行，请选择 codex 可执行文件。")
             return
         }
         let reconnect =
@@ -1284,7 +1273,7 @@ final class AppStore: ObservableObject {
             await shutdown()
         }
         if reload { await refresh() }
-        showToast("设置已保存")
+        showToast(L10n.string("设置已保存"))
     }
 
     func shutdown() async {
@@ -1326,30 +1315,12 @@ final class AppStore: ObservableObject {
     private func connectedRepository() throws -> SessionRepository {
         if let repository { return repository }
         let executable = resolvedExecutable()
-        if let diagnosticLog {
-            var homeIsDirectory: ObjCBool = false
-            let homeExists = FileManager.default.fileExists(atPath: codexHome.path, isDirectory: &homeIsDirectory)
-            let homeSource =
-                !preferences.codexHomePath.isEmpty
-                ? "settings"
-                : ProcessInfo.processInfo.environment["CODEX_HOME"] == nil ? "default" : "environment"
-            diagnosticLog.record(
-                "connection.selected",
-                fields: [
-                    "home_source": homeSource,
-                    "home_exists": String(homeExists),
-                    "home_is_directory": String(homeIsDirectory.boolValue),
-                    "home_readable": String(FileManager.default.isReadableFile(atPath: codexHome.path)),
-                    "cli_source": preferences.codexExecutablePath.isEmpty ? "automatic" : "settings",
-                    "cli_detected": String(executable != nil),
-                    "cli_executable": String(
-                        executable.map { FileManager.default.isExecutableFile(atPath: $0) } ?? false),
-                    "cli_name_is_codex": String(
-                        executable.map { URL(fileURLWithPath: $0).lastPathComponent == "codex" } ?? false),
-                ])
-        }
+        diagnostics.recordConnectionSelection(
+            home: codexHome, configuredHome: preferences.codexHomePath,
+            configuredExecutable: preferences.codexExecutablePath, executable: executable)
         guard let executable else {
-            throw AppServerFailure(message: "没有找到 Codex CLI。请在设置中选择 codex 可执行文件。会话浏览需要官方 App Server API。")
+            throw AppServerFailure(
+                message: L10n.string("没有找到 Codex CLI。请在设置中选择 codex 可执行文件。会话浏览需要官方 App Server API。"))
         }
         let newClient = AppServerClient(executable: URL(fileURLWithPath: executable), home: codexHome)
         let newRepository = SessionRepository(client: newClient)
@@ -1360,7 +1331,7 @@ final class AppStore: ObservableObject {
         sessionEventOverlays = [:]
         sessionEventRevision = 0
         client = newClient
-        hasRecordedAppServerResponse = false
+        diagnostics.resetConnection()
         repository = newRepository
         notificationTask = Task { [weak self] in
             for await notification in newClient.notifications {
@@ -1374,7 +1345,8 @@ final class AppStore: ObservableObject {
     func receive(_ notification: AppServerNotification) {
         let params = notification.params
         if notification.method == "connection/closed" {
-            connectionClosed(message: params["message"].string ?? "Codex App Server 已断开，请手动刷新以重新连接。")
+            connectionClosed(
+                message: params["message"].string ?? L10n.string("Codex App Server 已断开，请手动刷新以重新连接。"))
             return
         }
         if notification.method == "thread/started",
@@ -1409,7 +1381,7 @@ final class AppStore: ObservableObject {
         let wasDeleting = isDeletingSession
         let wasRecovering = isRefreshingAfterDeletion
         let wasArchiving = archivingSessionID != nil
-        let archiveAction = isRestoringSession ? "取消归档" : "归档"
+        let archiveAction = isRestoringSession ? L10n.string("取消归档") : L10n.string("归档")
         let archiveConfirmed =
             !archiveAwaitingReply
             || archivingSessionID.flatMap { sessionEventOverlays[$0]?.archived } == !isRestoringSession
@@ -1452,39 +1424,25 @@ final class AppStore: ObservableObject {
         if wasDeleting || wasRecovering {
             let recovery: SessionDeletionRecovery =
                 deletionRecoveryBaseline?.outcomeUnknown == true ? .outcomeUnknown : .deletedNeedsRefresh
-            let confirmedDetail = deletionSummary.isEmpty ? "会话已删除，但列表刷新失败，请先刷新会话列表。" : "批量删除后列表刷新失败，请先刷新会话列表。"
-            let detail = recovery == .outcomeUnknown ? "无法确认删除结果，请先刷新会话列表。" : confirmedDetail
+            let confirmedDetail =
+                deletionSummary.isEmpty
+                ? L10n.string("会话已删除，但列表刷新失败，请先刷新会话列表。")
+                : L10n.string("批量删除后列表刷新失败，请先刷新会话列表。")
+            let detail =
+                recovery == .outcomeUnknown
+                ? L10n.string("无法确认删除结果，请先刷新会话列表。") : confirmedDetail
             presentDeletionRecovery(recovery, message: detail + deletionSummary + message)
         } else if wasArchiving {
             errorMessage =
                 archiveConfirmed
-                ? "会话已\(archiveAction)，但列表刷新失败：\(message)"
-                : "无法确认\(archiveAction)结果，请先刷新会话列表。\(message)"
+                ? L10n.string("会话已%@，但列表刷新失败：%@", archiveAction, message)
+                : L10n.string("无法确认%@结果，请先刷新会话列表。%@", archiveAction, message)
         }
         refreshRevision += 1
     }
 
     func resolvedExecutable() -> String? {
-        if !preferences.codexExecutablePath.isEmpty {
-            return FileManager.default.isExecutableFile(atPath: preferences.codexExecutablePath)
-                ? preferences.codexExecutablePath : nil
-        }
-        let userHome = FileManager.default.homeDirectoryForCurrentUser.path
-        var candidates = [
-            "/opt/homebrew/bin/codex", "/usr/local/bin/codex", userHome + "/.local/bin/codex",
-            userHome + "/.npm-global/bin/codex",
-        ]
-        candidates += (ProcessInfo.processInfo.environment["PATH"] ?? "").split(separator: ":").map {
-            String($0) + "/codex"
-        }
-        let nvmRoot = URL(fileURLWithPath: userHome + "/.nvm/versions/node")
-        if let versions = try? FileManager.default.contentsOfDirectory(at: nvmRoot, includingPropertiesForKeys: nil) {
-            candidates += versions.sorted {
-                $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedDescending
-            }
-            .map { $0.appendingPathComponent("bin/codex").path }
-        }
-        return candidates.first { FileManager.default.isExecutableFile(atPath: $0) }
+        TerminalLauncher.resolvedExecutable(configuredPath: preferences.codexExecutablePath)
     }
 
     func exportTranscript() {
@@ -1493,27 +1451,28 @@ final class AppStore: ObservableObject {
             !transcript.messages.isEmpty
         else { return }
         let panel = NSSavePanel()
-        panel.title = "导出当前已加载的对话"
+        panel.title = L10n.string("导出当前已加载的对话")
         panel.nameFieldStringValue =
             String(session.displayTitle.prefix(60))
             .replacingOccurrences(of: "/", with: "-").replacingOccurrences(of: ":", with: "-") + ".md"
         panel.allowedContentTypes = [.plainText]
         panel.canCreateDirectories = true
         guard panel.runModal() == .OK, !isDeletionInteractionLocked, let url = panel.url else { return }
-        var text = "# \(session.displayTitle)\n\n项目：\(session.projectPath)\n\n会话 ID：\(session.id)\n\n"
-        if transcript.hasEarlierMessages { text += "> 仅包含当前已加载的消息。\n\n" }
+        var text =
+            "# \(session.displayTitle)\n\n\(L10n.string("项目"))：\(session.projectPath)\n\n\(L10n.string("会话 ID"))：\(session.id)\n\n"
+        if transcript.hasEarlierMessages { text += "> \(L10n.string("仅包含当前已加载的消息。"))\n\n" }
         text += transcript.messages.map { "## \($0.role.label)\n\n\($0.text)" }.joined(separator: "\n\n---\n\n")
         do {
             try text.write(to: url, atomically: true, encoding: .utf8)
-            showToast("对话已导出")
-        } catch { errorMessage = "导出失败：\(error.localizedDescription)" }
+            showToast(L10n.string("对话已导出"))
+        } catch { errorMessage = L10n.string("导出失败：%@", error.localizedDescription) }
     }
 
     func exportDiagnostics() {
         guard canExportDiagnostics, let diagnosticLog else { return }
         let panel = NSSavePanel()
-        panel.title = "导出诊断日志"
-        panel.message = "仅包含运行信息、匿名项目统计和布局尺寸，不包含项目名称、路径或对话内容。"
+        panel.title = L10n.string("导出诊断日志")
+        panel.message = L10n.string("仅包含运行信息、匿名项目统计和布局尺寸，不包含项目名称、路径或对话内容。")
         panel.nameFieldStringValue = "SessioX-diagnostics.jsonl"
         panel.canCreateDirectories = true
         guard panel.runModal() == .OK, canExportDiagnostics, let destination = panel.url else { return }
@@ -1523,10 +1482,10 @@ final class AppStore: ObservableObject {
             defer { isExportingDiagnostics = false }
             do {
                 try await diagnosticLog.exportSnapshot(to: destination)
-                if !isDeletionInteractionLocked { showToast("诊断日志已导出") }
+                if !isDeletionInteractionLocked { showToast(L10n.string("诊断日志已导出")) }
             } catch {
-                diagnosticLog.record("diagnostic.export_failure", fields: Self.diagnosticErrorFields(error))
-                if !isDeletionInteractionLocked { errorMessage = "诊断日志导出失败，请重新选择保存位置。" }
+                diagnosticLog.record("diagnostic.export_failure", fields: AppDiagnostics.errorFields(error))
+                if !isDeletionInteractionLocked { errorMessage = L10n.string("诊断日志导出失败，请重新选择保存位置。") }
             }
         }
     }
@@ -1535,115 +1494,33 @@ final class AppStore: ObservableObject {
         projectPath: String, sessionID: String? = nil, terminal: TerminalApplication? = nil, shellOnly: Bool = false
     ) {
         guard !isDemo else {
-            showToast("演示模式不启动真实会话")
+            showToast(L10n.string("演示模式不启动真实会话"))
             return
         }
         guard !isLaunching, !isMutatingSession else { return }
-        var isDirectory: ObjCBool = false
-        guard FileManager.default.fileExists(atPath: projectPath, isDirectory: &isDirectory), isDirectory.boolValue
-        else {
-            errorMessage = "项目文件夹已不存在：\(projectPath)。请先恢复原目录，再继续会话。"
-            return
-        }
         let selectedTerminal = terminal ?? preferences.terminal
-        guard
-            let applicationURL = NSWorkspace.shared.urlForApplication(
-                withBundleIdentifier: selectedTerminal.bundleIdentifier)
-        else {
-            errorMessage = "没有找到 \(selectedTerminal.name)。请先安装它，或在设置中选择其他终端。"
-            return
-        }
-        let executable = resolvedExecutable()
-        guard shellOnly || executable != nil else {
-            errorMessage = "没有找到 Codex CLI。请先安装 Codex，或在设置中选择 codex 可执行文件。"
-            return
-        }
-        if selectedTerminal == .ghostty {
-            let surface = TerminalCommand.ghosttyConfiguration(
-                executable: shellOnly ? nil : executable, projectPath: projectPath,
-                codexHome: codexHome.path, sessionID: sessionID,
-                inheritedPath: ProcessInfo.processInfo.environment["PATH"] ?? ""
-            )
-            isLaunching = true
-            Task {
-                defer { isLaunching = false }
-                do {
-                    let application = try await ghosttyApplication(at: applicationURL)
-                    let identifier = application.processIdentifier
-                    let destination = try await Task.detached(priority: .userInitiated) {
-                        try GhosttyAutomation(processIdentifier: identifier).open(surface)
-                    }.value
-                    application.activate(options: [])
-                    showToast(destination == .tab ? "已在 Ghostty 原窗口打开新标签页" : "已在 Ghostty 新窗口打开")
-                } catch { errorMessage = error.localizedDescription }
-            }
-            return
-        }
-        let configuration = NSWorkspace.OpenConfiguration()
-        configuration.activates = true
-        let completion: @Sendable (NSRunningApplication?, Error?) -> Void = { [weak self] _, error in
-            Task { @MainActor in
-                self?.isLaunching = false
-                if let error {
-                    self?.errorMessage = "\(selectedTerminal.name) 打开失败：\(error.localizedDescription)"
-                } else {
-                    self?.showToast("已打开 \(selectedTerminal.name)")
-                }
-            }
-        }
         do {
-            let directory = preferencesFile.url.deletingLastPathComponent().appendingPathComponent(
-                "Launchers", isDirectory: true)
-            try FileManager.default.createDirectory(
-                at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-            let scriptURL = directory.appendingPathComponent(UUID().uuidString + ".command")
-            let command =
-                shellOnly
-                ? "cd -- " + TerminalCommand.quote(projectPath) + " && exec /bin/zsh -l"
-                : TerminalCommand.build(
-                    executable: executable!, projectPath: projectPath, codexHome: codexHome.path, sessionID: sessionID)
-            let path = TerminalCommand.environmentPath(
-                executable: executable, inheritedPath: ProcessInfo.processInfo.environment["PATH"] ?? "")
-            let environment = "export PATH=" + TerminalCommand.quote(path) + "\n"
-            let script = TerminalCommand.script(command: environment + command, selfPath: scriptURL.path)
-            try script.write(to: scriptURL, atomically: true, encoding: .utf8)
-            try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: scriptURL.path)
-            isLaunching = true
-            NSWorkspace.shared.open([scriptURL], withApplicationAt: applicationURL, configuration: configuration) {
-                application, error in
-                if error != nil { try? FileManager.default.removeItem(at: scriptURL) }
-                completion(application, error)
-            }
-        } catch { errorMessage = "启动失败：\(error.localizedDescription)" }
-    }
-
-    private func ghosttyApplication(at url: URL) async throws -> NSRunningApplication {
-        let applications = NSRunningApplication.runningApplications(
-            withBundleIdentifier: TerminalApplication.ghostty.bundleIdentifier
-        )
-        .filter { !$0.isTerminated }
-        if let application = applications.first(where: \.isActive) ?? applications.first {
-            return application
-        }
-        let configuration = NSWorkspace.OpenConfiguration()
-        configuration.activates = false
-        configuration.arguments = ["--initial-window=false"]
-        return try await withCheckedThrowingContinuation { continuation in
-            NSWorkspace.shared.openApplication(at: url, configuration: configuration) { application, error in
-                if let error {
-                    continuation.resume(throwing: error)
-                } else if let application {
-                    continuation.resume(returning: application)
-                } else {
-                    continuation.resume(throwing: GhosttyAutomationFailure(number: -600, detail: "Ghostty 未启动。"))
+            try terminalLauncher.launch(
+                projectPath: projectPath, sessionID: sessionID, terminal: selectedTerminal, shellOnly: shellOnly,
+                configuredExecutable: preferences.codexExecutablePath, codexHome: codexHome,
+                onStart: { isLaunching = true }
+            ) { [weak self] result in
+                guard let self else { return }
+                if selectedTerminal != .ghostty { isLaunching = false }
+                defer { if selectedTerminal == .ghostty { isLaunching = false } }
+                switch result {
+                case .success(let message): showToast(message)
+                case .failure(let error): errorMessage = error.localizedDescription
                 }
             }
-        }
+        } catch { errorMessage = error.localizedDescription }
     }
 
     private func savePreferences() {
         guard !isDemo else { return }
-        do { try preferencesFile.save(preferences) } catch { errorMessage = "设置无法保存：\(error.localizedDescription)" }
+        do { try preferencesFile.save(preferences) } catch {
+            errorMessage = L10n.string("设置无法保存：%@", error.localizedDescription)
+        }
     }
 
     private func showToast(_ message: String) {

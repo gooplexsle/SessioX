@@ -74,9 +74,14 @@ application_path="$output_directory/SessioX.app"
 scratch_directory="$project_root/.build/application-$architecture"
 info_path="$project_root/Resources/Info.plist"
 icon_path="$project_root/Resources/AppIcon.icns"
+localizations=(en zh-Hans)
 
 [[ -f "$info_path" ]] || fail "Missing resource: $info_path"
 [[ -f "$icon_path" ]] || fail "Missing resource: $icon_path. Run zsh scripts/build-icon.sh to regenerate it."
+for localization in "${localizations[@]}"; do
+    [[ -f "$project_root/Resources/$localization.lproj/Localizable.strings" ]] || fail "Missing localization: Resources/$localization.lproj/Localizable.strings"
+    [[ -f "$project_root/Resources/$localization.lproj/InfoPlist.strings" ]] || fail "Missing localized Info.plist strings: Resources/$localization.lproj/InfoPlist.strings"
+done
 plutil -lint "$info_path"
 [[ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$info_path")" == CodexSessions ]] || fail 'Unexpected CFBundleExecutable.'
 [[ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleName' "$info_path")" == SessioX ]] || fail 'Unexpected CFBundleName.'
@@ -130,12 +135,18 @@ mkdir -p "$staged_application/Contents/MacOS" "$staged_application/Contents/Reso
 cp "$binary_path" "$staged_application/Contents/MacOS/CodexSessions"
 cp "$info_path" "$staged_application/Contents/Info.plist"
 cp "$icon_path" "$staged_application/Contents/Resources/AppIcon.icns"
+for localization in "${localizations[@]}"; do
+    cp -R "$project_root/Resources/$localization.lproj" "$staged_application/Contents/Resources/$localization.lproj"
+done
 chmod 755 "$staged_application/Contents/MacOS/CodexSessions"
 codesign --force --sign - "$staged_application"
 codesign --verify --deep --strict "$staged_application"
 plutil -lint "$staged_application/Contents/Info.plist"
 cmp "$info_path" "$staged_application/Contents/Info.plist"
 cmp "$icon_path" "$staged_application/Contents/Resources/AppIcon.icns"
+for localization in "${localizations[@]}"; do
+    diff -r "$project_root/Resources/$localization.lproj" "$staged_application/Contents/Resources/$localization.lproj"
+done
 
 ensure_output_is_safe
 if [[ -e "$application_path" ]]; then

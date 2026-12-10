@@ -40,7 +40,7 @@ struct CachedTranscript: Sendable {
 
     mutating func prepend(_ page: TranscriptPage) throws {
         if let cursor = page.nextCursor, !seenCursors.insert(cursor).inserted {
-            throw AppServerFailure(message: "Codex 返回了重复的消息分页游标，请刷新对话后重试。")
+            throw AppServerFailure(message: L10n.string("Codex 返回了重复的消息分页游标，请刷新对话后重试。"))
         }
         var identifiers = Set(transcript.messages.map(\.id))
         let older = page.messages.filter { identifiers.insert($0.id).inserted }

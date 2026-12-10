@@ -1,4 +1,5 @@
 import AppKit
+import CodexSessionsCore
 
 struct TranscriptMarkdownBlock: Identifiable, Equatable {
     let id: Int
@@ -205,7 +206,7 @@ enum TranscriptMarkdownText {
             if let link = run.link { runAttributes[.link] = link }
             var renderedText = String(parsed[run.range].characters)
             if let imageURL = run.imageURL, renderedText == "\u{FFFC}" || !hasDisplayableText(renderedText) {
-                renderedText = "[图片：\(imageURL.absoluteString)]"
+                renderedText = "[\(L10n.string("图片：%@", imageURL.absoluteString))]"
             }
             content.append(NSAttributedString(string: renderedText, attributes: runAttributes))
         }

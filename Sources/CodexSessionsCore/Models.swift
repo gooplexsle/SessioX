@@ -5,13 +5,13 @@ public enum SessionRuntimeStatus: Hashable, Sendable {
 
     public var label: String {
         switch self {
-        case .unknown: return "未知"
-        case .notLoaded: return "未载入当前服务"
-        case .idle: return "空闲"
-        case .active: return "正在执行"
-        case .waitingOnApproval: return "等待审批"
-        case .waitingOnUserInput: return "等待输入"
-        case .systemError: return "服务错误"
+        case .unknown: return L10n.string("未知")
+        case .notLoaded: return L10n.string("未载入当前服务")
+        case .idle: return L10n.string("空闲")
+        case .active: return L10n.string("正在执行")
+        case .waitingOnApproval: return L10n.string("等待审批")
+        case .waitingOnUserInput: return L10n.string("等待输入")
+        case .systemError: return L10n.string("服务错误")
         }
     }
 }
@@ -67,7 +67,7 @@ public struct SessionRecord: Identifiable, Hashable, Sendable {
         self.isSubagent = isSubagent
     }
 
-    public var displayTitle: String { title.isEmpty ? "未命名会话" : title }
+    public var displayTitle: String { title.isEmpty ? L10n.string("未命名会话") : title }
     public var projectName: String { URL(fileURLWithPath: projectPath).lastPathComponent }
     public var searchableText: String { [title, preview, projectPath, branch, id].joined(separator: "\n") }
 }
@@ -76,6 +76,7 @@ public struct ProjectRecord: Identifiable, Hashable {
     public var id: String { path }
     public let path: String
     public let sessionCount: Int
+    public let archivedSessionCount: Int
     public let lastActivity: Date?
     public let isFavorite: Bool
     public var name: String { URL(fileURLWithPath: path).lastPathComponent }
@@ -89,9 +90,9 @@ public enum MessageRole: String, Sendable {
     case user, assistant, tool
     public var label: String {
         switch self {
-        case .user: return "你"
-        case .assistant: return "Codex"
-        case .tool: return "工具"
+        case .user: return L10n.string("你")
+        case .assistant: return L10n.string("Codex")
+        case .tool: return L10n.string("工具")
         }
     }
 }
@@ -151,10 +152,10 @@ public enum SessionScope: String, CaseIterable, Identifiable {
     public var id: String { rawValue }
     public var title: String {
         switch self {
-        case .all: return "全部会话"
-        case .recent: return "最近七天"
-        case .starred: return "收藏会话"
-        case .archived: return "已归档"
+        case .all: return L10n.string("全部会话")
+        case .recent: return L10n.string("最近七天")
+        case .starred: return L10n.string("收藏会话")
+        case .archived: return L10n.string("已归档")
         }
     }
     public var symbol: String {
@@ -172,9 +173,9 @@ public enum SessionSort: String, CaseIterable, Identifiable {
     public var id: String { rawValue }
     public var label: String {
         switch self {
-        case .updated: return "最近更新"
-        case .created: return "创建时间"
-        case .title: return "会话标题"
+        case .updated: return L10n.string("最近更新")
+        case .created: return L10n.string("创建时间")
+        case .title: return L10n.string("会话标题")
         }
     }
 }
@@ -196,7 +197,13 @@ public enum SessionQuery {
             case .starred: guard favorites.contains(session.id) else { return false }
             case .archived: guard session.isArchived else { return false }
             }
-            return terms.allSatisfy { session.searchableText.localizedStandardContains($0) }
+            return terms.allSatisfy { term in
+                session.title.localizedStandardContains(term)
+                    || session.preview.localizedStandardContains(term)
+                    || session.projectPath.localizedStandardContains(term)
+                    || session.branch.localizedStandardContains(term)
+                    || session.id.localizedStandardContains(term)
+            }
         }.sorted { left, right in
             switch sort {
             case .updated:
@@ -210,15 +217,41 @@ public enum SessionQuery {
         }
     }
 
-    public static func projects(sessions: [SessionRecord], favorites: Set<String>, showSubagents: Bool)
-        -> [ProjectRecord]
-    {
-        let visible = sessions.filter { showSubagents || !$0.isSubagent }
-        let grouped = Dictionary(grouping: visible, by: \.projectPath)
-        return grouped.map { path, records in
-            return ProjectRecord(
-                path: path, sessionCount: records.filter { !$0.isArchived }.count,
-                lastActivity: records.map(\.updatedAt).max(), isFavorite: favorites.contains(path))
+    public static func projects(
+        sessions: [SessionRecord], favorites: Set<String>, showSubagents: Bool,
+        knownProjects: Set<String> = []
+    ) -> [ProjectRecord] {
+        struct Aggregate {
+            var activeSessionCount = 0
+            var archivedSessionCount = 0
+            var lastActivity: Date?
+        }
+
+        var aggregates: [String: Aggregate] = [:]
+        for session in sessions where showSubagents || !session.isSubagent {
+            var aggregate = aggregates[session.projectPath, default: Aggregate()]
+            if !session.isArchived {
+                aggregate.activeSessionCount += 1
+            } else {
+                aggregate.archivedSessionCount += 1
+            }
+            if aggregate.lastActivity.map({ session.updatedAt > $0 }) ?? true {
+                aggregate.lastActivity = session.updatedAt
+            }
+            aggregates[session.projectPath] = aggregate
+        }
+        for path in knownProjects {
+            let key = ProjectPath.canonical(path)
+            if aggregates[key] == nil {
+                aggregates[key] = Aggregate()
+            }
+        }
+
+        return aggregates.map { path, aggregate in
+            ProjectRecord(
+                path: path, sessionCount: aggregate.activeSessionCount,
+                archivedSessionCount: aggregate.archivedSessionCount,
+                lastActivity: aggregate.lastActivity, isFavorite: favorites.contains(path))
         }.sorted { left, right in
             if left.isFavorite != right.isFavorite { return left.isFavorite }
             if left.lastActivity != right.lastActivity {

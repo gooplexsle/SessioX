@@ -125,6 +125,8 @@ final class BatchSessionDeletionTests: XCTestCase {
         XCTAssertEqual(calls.map(\.method), ["thread/delete", "thread/delete", "thread/list", "thread/list"])
         XCTAssertEqual(calls.prefix(2).map { $0.params["threadId"] }, [.string(first.id), .string(second.id)])
         XCTAssertEqual(Set(store.sessions.map(\.id)), [active.id, outsideSearch.id, hiddenSubagent.id])
+        XCTAssertEqual(store.projects.first { $0.path == second.projectPath }?.sessionCount, 0)
+        XCTAssertTrue(store.preferences.knownProjects.contains(second.projectPath))
         XCTAssertTrue(store.toast?.contains("2") == true)
         XCTAssertFalse(store.isDeletionInteractionLocked)
         XCTAssertTrue(store.canBatchSelect)

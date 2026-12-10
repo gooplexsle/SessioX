@@ -8,11 +8,12 @@ macOS 原生 Codex 会话管理工具，按项目文件夹整理历史，并可�
 
 ![CI](https://github.com/gooplexsle/SessioX/actions/workflows/ci.yml/badge.svg) ![最新版本](https://img.shields.io/github/v/release/gooplexsle/SessioX) ![GitHub 下载量](https://img.shields.io/github/downloads/gooplexsle/SessioX/total) ![GitHub Stars](https://img.shields.io/github/stars/gooplexsle/SessioX?style=social) ![macOS](https://img.shields.io/badge/macOS-14%2B-000000?logo=apple&logoColor=white) ![Swift](https://img.shields.io/badge/Swift-6.0-orange?logo=swift&logoColor=white) ![许可证](https://img.shields.io/badge/license-MIT-green)
 
-版本 **0.0.1（构建 1）**。应用界面目前仅支持简体中文，暂不支持英文。[发行版](https://github.com/gooplexsle/SessioX/releases/latest) · [CI 工作流](.github/workflows/ci.yml) · [打包工作流](.github/workflows/build-packages.yml)
+版本 **0.0.1（构建 1）**。可在设置中选择“跟随系统”、English 或简体中文，切换后立即生效。“跟随系统”使用 macOS 的首选语言；如果首选语言不在支持范围内，则回退为简体中文。Codex 会话正文、项目路径以及底层系统或 Codex 错误信息保留其原始语言。[发行版](https://github.com/gooplexsle/SessioX/releases/latest) · [CI 工作流](.github/workflows/ci.yml) · [打包工作流](.github/workflows/build-packages.yml)
 
 ## 功能
 
-- 按 Codex 会话工作目录（`cwd`）整理项目，以完整路径区分同名项目，并可收藏或隐藏。SessioX 不扫描磁盘寻找项目。
+- 按 Codex 会话工作目录（`cwd`）整理项目，以完整路径区分同名项目，并可收藏或隐藏。已发现的项目在最后一个会话删除后仍保留在侧栏，刷新或重启应用后也会保留。SessioX 不扫描磁盘寻找项目。
+- 可从侧栏手动添加项目文件夹，无需先创建会话。新项目显示 0 个会话，刷新或重启后仍保留；添加文件夹不会扫描其内容或创建 Codex 会话。
 - 搜索会话标题、首条消息、路径、分支和 ID。按需加载更早消息，查看 Markdown、代码和工具输出。
 - 收藏、归档、恢复或永久删除会话；可在项目或归档筛选列表中多选、全选或反选并批量删除。
 - 在 Ghostty、Apple Terminal 或 iTerm2 中打开项目或继续会话，也可复制 `cd` 与 `codex resume` 命令。
@@ -20,7 +21,7 @@ macOS 原生 Codex 会话管理工具，按项目文件夹整理历史，并可�
 
 ## 会话行为
 
-- 隐藏项目会将其从侧栏移除并清除项目收藏。会话及会话收藏仍保留，可在“全部会话”或“已归档”中找到，并通过会话菜单重新显示项目。
+- 隐藏项目会将其从侧栏移除并清除项目收藏。会话及会话收藏仍保留，可在“全部会话”或“已归档”中找到；可重新添加文件夹，或通过会话菜单重新显示项目。
 - 归档调用 Codex 官方接口。归档会话可以恢复或删除；恢复会话不会恢复其派生子会话。
 - 删除需确认且无法撤销，不会删除项目文件。批量删除逐个执行，结果不确定时停止。遇到 `attached thread` 阻塞时，可查看该会话，并在单独确认后删除。
 - SessioX 无法可靠检测任意外部终端中正在运行的会话。状态仅代表当前连接的 App Server；“未载入”不代表已停止。会话列表在启动时和手动刷新时更新。

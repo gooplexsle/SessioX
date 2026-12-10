@@ -15,9 +15,11 @@ struct SessionDetailView: View {
                     Divider()
                     HStack(spacing: 8) {
                         Image(systemName: "text.bubble").foregroundStyle(.secondary)
-                        Text("\(store.transcript.messages.count) 条已加载消息").font(.caption).foregroundStyle(.secondary)
+                        Text(L10n.string("%ld 条已加载消息", store.transcript.messages.count))
+                            .font(.caption).foregroundStyle(.secondary)
                         Spacer()
-                        Text("在 \(store.preferences.terminal.name) 中继续 · ⌘↩").font(.caption).foregroundStyle(.secondary)
+                        Text(L10n.string("在 %@ 中继续 · ⌘↩", store.preferences.terminal.name))
+                            .font(.caption).foregroundStyle(.secondary)
                     }
                     .padding(.horizontal, 24).padding(.vertical, 12)
                 }
@@ -76,13 +78,16 @@ struct SessionDetailView: View {
                 Button {
                     store.resume(session)
                 } label: {
-                    Label(store.isLaunching ? "正在打开…" : "继续会话", systemImage: "arrow.turn.up.right")
-                        .padding(.horizontal, 3)
+                    Label(
+                        store.isLaunching ? L10n.string("正在打开…") : L10n.string("继续会话"),
+                        systemImage: "arrow.turn.up.right"
+                    )
+                    .padding(.horizontal, 3)
                 }
                 .buttonStyle(.borderedProminent).controlSize(.large).disabled(
                     store.isLaunching || store.isMutatingSession
                 )
-                .help("在 \(store.preferences.terminal.name) 中恢复此会话（⌘↩）")
+                .help(L10n.string("在 %@ 中恢复此会话（⌘↩）", store.preferences.terminal.name))
                 Button {
                     store.copyResumeCommand(session)
                 } label: {
@@ -92,12 +97,21 @@ struct SessionDetailView: View {
                 .buttonStyle(.bordered).help("复制继续会话命令")
                 .accessibilityLabel("复制继续会话命令")
                 Button {
+                    store.copy(session.id, message: L10n.string("已复制会话 ID"))
+                } label: {
+                    Label("复制会话 ID", systemImage: "number")
+                        .labelStyle(.iconOnly)
+                }
+                .buttonStyle(.bordered).disabled(store.isDeletionInteractionLocked)
+                .help("复制会话 ID")
+                .accessibilityLabel("复制会话 ID")
+                Button {
                     store.openTerminal(session.projectPath)
                 } label: {
                     Label("打开终端", systemImage: "terminal")
                 }
                 .buttonStyle(.bordered).disabled(store.isLaunching || store.isMutatingSession)
-                .help("在 \(store.preferences.terminal.name) 中打开项目目录（⇧⌘T）")
+                .help(L10n.string("在 %@ 中打开项目目录（⇧⌘T）", store.preferences.terminal.name))
                 Button {
                     store.revealProject(session.projectPath)
                 } label: {
@@ -110,7 +124,6 @@ struct SessionDetailView: View {
                     Toggle("显示工具调用", isOn: $store.includeTools)
                     Divider()
                     Button("导出当前已加载对话…", action: store.exportTranscript).disabled(store.transcript.messages.isEmpty)
-                    Button("复制会话 ID") { store.copy(session.id) }
                     Button("刷新对话") { Task { await store.loadTranscript(forceRefresh: true) } }
                         .disabled(store.isMutatingSession)
                 } label: {
@@ -126,7 +139,9 @@ struct SessionDetailView: View {
                     if store.archivingSessionID == session.id {
                         HStack(spacing: 6) {
                             ProgressView().controlSize(.mini)
-                            Text(store.isRestoringSession ? "正在取消归档…" : "正在归档…")
+                            Text(
+                                store.isRestoringSession ? L10n.string("正在取消归档…") : L10n.string("正在归档…")
+                            )
                         }
                     } else {
                         Label(
@@ -150,7 +165,10 @@ struct SessionDetailView: View {
                 }
                 .disabled(!store.canDeleteSession)
                 .help(store.isBatchSelecting ? "永久删除此会话及其派生子会话" : "永久删除此会话及其派生子会话（⌘⌫）")
-                .accessibilityLabel(store.deletingSessionID == session.id ? "正在删除会话" : "删除会话")
+                .accessibilityLabel(
+                    store.deletingSessionID == session.id
+                        ? L10n.string("正在删除会话") : L10n.string("删除会话")
+                )
                 Spacer(minLength: 0)
             }
             .buttonStyle(.bordered).font(.system(size: 12)).controlSize(.regular)
@@ -227,9 +245,10 @@ struct MessageView: View {
                     SelectableTranscriptText(text: String(message.text.prefix(30_000)), style: .tool)
                         .frame(maxWidth: .infinity, alignment: .leading).padding(.top, 8)
                 } label: {
-                    Text(String(message.text.prefix(160)).components(separatedBy: .newlines).first ?? "工具调用").font(
-                        .caption
-                    ).lineLimit(1)
+                    Text(
+                        String(message.text.prefix(160)).components(separatedBy: .newlines).first
+                            ?? L10n.string("工具调用")
+                    ).font(.caption).lineLimit(1)
                 }
             } else {
                 MarkdownContent(
@@ -267,7 +286,8 @@ private struct MarkdownContent: View {
                 if let language = block.language {
                     VStack(alignment: .leading, spacing: 0) {
                         HStack {
-                            Text(language.isEmpty ? "代码" : language).font(.system(size: 10, weight: .medium))
+                            Text(language.isEmpty ? L10n.string("代码") : language)
+                                .font(.system(size: 10, weight: .medium))
                                 .foregroundStyle(.secondary).lineLimit(1)
                             Spacer()
                             Button {

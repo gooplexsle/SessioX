@@ -122,6 +122,12 @@ final class CodexSessionsCoreTests: XCTestCase {
         XCTAssertEqual(preferences.terminal, .terminal)
         XCTAssertTrue(
             SessionQuery.projects(sessions: [], favorites: preferences.favoriteProjects, showSubagents: false).isEmpty)
+        let retainedProject = SessionQuery.projects(
+            sessions: [], favorites: [], showSubagents: false,
+            knownProjects: ["/tmp/codex-tests/retained"])
+        XCTAssertEqual(retainedProject.map(\.path), ["/tmp/codex-tests/retained"])
+        XCTAssertEqual(retainedProject.first?.sessionCount, 0)
+        XCTAssertNil(retainedProject.first?.lastActivity)
         let encoded = try JSONDecoder().decode(JSONValue.self, from: JSONEncoder().encode(preferences))
         XCTAssertNil(encoded.object["addedProjects"])
     }

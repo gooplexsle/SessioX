@@ -29,16 +29,20 @@ struct TranscriptConversationView: View {
                         .frame(maxWidth: .infinity).padding(.top, 80)
                     } else if transcript.messages.isEmpty {
                         ContentUnavailableView(
-                            transcript.hasEarlierMessages ? "本页没有可显示的消息" : "暂无可显示的消息", systemImage: "text.bubble",
+                            L10n.string(
+                                transcript.hasEarlierMessages ? "本页没有可显示的消息" : "暂无可显示的消息"), systemImage: "text.bubble",
                             description: Text(
-                                transcript.hasEarlierMessages ? "可以继续加载更早的历史。" : "这段会话可能尚未开始，或只有内部记录。仍可尝试在终端继续会话。")
+                                L10n.string(
+                                    transcript.hasEarlierMessages
+                                        ? "可以继续加载更早的历史。"
+                                        : "这段会话可能尚未开始，或只有内部记录。仍可尝试在终端继续会话。"))
                         )
                         .frame(maxWidth: .infinity).padding(.top, 60)
                     }
                     if transcript.hasEarlierMessages {
                         VStack(spacing: 8) {
                             Button(action: loadEarlier) {
-                                Label(isLoading ? "正在加载…" : "加载更早的消息", systemImage: "arrow.up")
+                                Label(L10n.string(isLoading ? "正在加载…" : "加载更早的消息"), systemImage: "arrow.up")
                             }
                             .buttonStyle(.bordered)
                             .disabled(isLoading || !canLoadEarlier)

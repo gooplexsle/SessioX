@@ -50,8 +50,8 @@ enum SessionDeletionRecovery: Equatable {
 
     var title: String {
         switch self {
-        case .deletedNeedsRefresh: return "会话已删除，列表待更新"
-        case .outcomeUnknown: return "删除结果尚未确认"
+        case .deletedNeedsRefresh: return L10n.string("会话已删除，列表待更新")
+        case .outcomeUnknown: return L10n.string("删除结果尚未确认")
         }
     }
 }
@@ -90,8 +90,9 @@ struct SessionDeletionProgress {
         let unknownCount = uncertainID.map { confirmedIDs.contains($0) ? 0 : 1 } ?? 0
         let unsentCount = max(0, targetIDs.count - confirmedIDs.count - remainingFailures.count - unknownCount)
         let details = remainingFailures.sorted { $0.key < $1.key }.map(\.value).joined(separator: "\n")
-        let counts =
-            "已确认删除 \(confirmedIDs.count) 项，明确失败 \(remainingFailures.count) 项，结果未知 \(unknownCount) 项，未发送 \(unsentCount) 项。"
+        let counts = L10n.string(
+            "已确认删除 %ld 项，明确失败 %ld 项，结果未知 %ld 项，未发送 %ld 项。",
+            confirmedIDs.count, remainingFailures.count, unknownCount, unsentCount)
         return details.isEmpty ? counts : counts + "\n" + details + "\n"
     }
 }

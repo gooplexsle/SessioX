@@ -8,11 +8,12 @@ A native macOS app for organizing Codex sessions by project folder, reviewing hi
 
 ![CI](https://github.com/gooplexsle/SessioX/actions/workflows/ci.yml/badge.svg) ![Latest Release](https://img.shields.io/github/v/release/gooplexsle/SessioX) ![GitHub downloads](https://img.shields.io/github/downloads/gooplexsle/SessioX/total) ![GitHub stars](https://img.shields.io/github/stars/gooplexsle/SessioX?style=social) ![macOS](https://img.shields.io/badge/macOS-14%2B-000000?logo=apple&logoColor=white) ![Swift](https://img.shields.io/badge/Swift-6.0-orange?logo=swift&logoColor=white) ![License](https://img.shields.io/badge/license-MIT-green)
 
-Version **0.0.1 (build 1)**. The app interface is currently in Simplified Chinese; English is not supported yet. [Release](https://github.com/gooplexsle/SessioX/releases/latest) · [CI workflow](.github/workflows/ci.yml) · [Build packages workflow](.github/workflows/build-packages.yml)
+Version **0.0.1 (build 1)**. Choose System, English, or Simplified Chinese in Settings; language changes take effect immediately. System follows the preferred language configured in macOS, falling back to Simplified Chinese for unsupported languages. Codex conversation content, project paths, and underlying system or Codex error messages remain in their original language. [Release](https://github.com/gooplexsle/SessioX/releases/latest) · [CI workflow](.github/workflows/ci.yml) · [Build packages workflow](.github/workflows/build-packages.yml)
 
 ## Features
 
-- Group sessions by their Codex working directory (`cwd`), distinguish projects by full path, and favorite or hide projects. SessioX does not scan your disk for projects.
+- Group sessions by their Codex working directory (`cwd`), distinguish projects by full path, and favorite or hide projects. Discovered projects remain in the sidebar after their last session is deleted, including after a refresh or app restart. SessioX does not scan your disk for projects.
+- Add a project folder from the sidebar before starting its first session. New projects show 0 sessions and remain after a refresh or app restart. Adding a folder does not scan its contents or create a Codex session.
 - Search session titles, first messages, paths, branches, and IDs. Load earlier messages on demand and view Markdown, code, and tool output.
 - Favorite, archive, restore, or permanently delete sessions. Select or invert filtered project or archive lists for batch deletion.
 - Open a project or continue a session in Ghostty, Apple Terminal, or iTerm2. Copy a `cd` and `codex resume` command when preferred.
@@ -20,7 +21,7 @@ Version **0.0.1 (build 1)**. The app interface is currently in Simplified Chines
 
 ## Session behavior
 
-- Hiding a project removes it from the sidebar and clears its project favorite. Its sessions and session favorites remain available under All Sessions or Archived.
+- Hiding a project removes it from the sidebar and clears its project favorite. Its sessions and session favorites remain available under All Sessions or Archived. Add the folder again or use a session's Show Project action to restore it to the sidebar.
 - Archiving uses the Codex API. Archived sessions can be restored or deleted. Restoring a session does not restore its spawned children.
 - Deletion is permanent, requires confirmation, and does not delete project files. Batch deletion proceeds one session at a time and stops when a result is uncertain. An `attached thread` blocker can be inspected and deleted only after separate confirmation.
 - SessioX cannot reliably detect sessions running in arbitrary external terminals. Status describes only the connected App Server; “not loaded” does not mean stopped. Lists update at startup and on refresh.
