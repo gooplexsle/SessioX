@@ -1,6 +1,17 @@
 import CodexSessionsCore
 import SwiftUI
 
+private struct AssistantAgentNameKey: EnvironmentKey {
+    static let defaultValue = L10n.string("Codex")
+}
+
+private extension EnvironmentValues {
+    var assistantAgentName: String {
+        get { self[AssistantAgentNameKey.self] }
+        set { self[AssistantAgentNameKey.self] = newValue }
+    }
+}
+
 struct SessionDetailView: View {
     @ObservedObject var store: AppStore
     @State private var showingInfo = false
@@ -27,7 +38,7 @@ struct SessionDetailView: View {
                 ContentUnavailableView {
                     Label("选择一段会话", systemImage: "text.bubble")
                 } description: {
-                    Text("从左侧选择项目和会话查看对话。\n如果还没有会话，请先在终端使用 Codex，再刷新列表。")
+                    Text(emptySelectionDescription)
                 } actions: {
                     Button("刷新会话") { Task { await store.refresh() } }
                         .buttonStyle(.borderedProminent).disabled(store.isLoading || store.isMutatingSession)
@@ -35,9 +46,22 @@ struct SessionDetailView: View {
             }
         }
         .background(Color(nsColor: .textBackgroundColor))
-        .task(id: "\(store.selectedSessionID ?? "")-\(store.refreshRevision)-\(store.includeTools)") {
+        .task(
+            id:
+                "\(store.selectedAgent.rawValue)-\(store.selectedSessionID ?? "")-\(store.refreshRevision)-\(store.includeTools)"
+        ) {
             await store.loadTranscript()
         }
+    }
+
+    private var emptySelectionDescription: String {
+        if store.selectedAgent == .codex {
+            return L10n.string(
+                "从左侧选择项目和会话查看对话。\n如果还没有会话，请先在终端使用 Codex，再刷新列表。")
+        }
+        return L10n.string(
+            "从左侧选择项目和会话查看对话。\n如果还没有会话，请先在终端使用 Codex，再刷新列表。"
+        ).replacingOccurrences(of: "Codex", with: AgentSwitcher.title(for: store.selectedAgent))
     }
 
     private func header(_ session: SessionRecord) -> some View {
@@ -51,9 +75,13 @@ struct SessionDetailView: View {
                 Button {
                     store.toggleFavorite(session)
                 } label: {
-                    Image(systemName: store.preferences.favoriteSessions.contains(session.id) ? "star.fill" : "star")
-                        .foregroundStyle(
-                            store.preferences.favoriteSessions.contains(session.id) ? Color.orange : Color.secondary)
+                    Image(
+                        systemName: store.preferences.favoriteSessionIDs(for: store.selectedAgent).contains(session.id)
+                            ? "star.fill" : "star"
+                    )
+                    .foregroundStyle(
+                        store.preferences.favoriteSessionIDs(for: store.selectedAgent).contains(session.id)
+                            ? Color.orange : Color.secondary)
                 }
                 .buttonStyle(.borderless).help("收藏 / 取消收藏（⇧⌘D）").accessibilityLabel("收藏或取消收藏会话")
                 Button {
@@ -75,27 +103,29 @@ struct SessionDetailView: View {
             }
             .font(.system(size: 11)).foregroundStyle(.secondary)
             HStack(spacing: 8) {
-                Button {
-                    store.resume(session)
-                } label: {
-                    Label(
-                        store.isLaunching ? L10n.string("正在打开…") : L10n.string("继续会话"),
-                        systemImage: "arrow.turn.up.right"
+                if store.selectedAgentCapabilities.contains(.resume) {
+                    Button {
+                        store.resume(session)
+                    } label: {
+                        Label(
+                            store.isLaunching ? L10n.string("正在打开…") : L10n.string("继续会话"),
+                            systemImage: "arrow.turn.up.right"
+                        )
+                        .padding(.horizontal, 3)
+                    }
+                    .buttonStyle(.borderedProminent).controlSize(.large).disabled(
+                        store.isLaunching || store.isMutatingSession
                     )
-                    .padding(.horizontal, 3)
+                    .help(L10n.string("在 %@ 中恢复此会话（⌘↩）", store.preferences.terminal.name))
+                    Button {
+                        store.copyResumeCommand(session)
+                    } label: {
+                        Label("复制继续会话命令", systemImage: "doc.on.doc")
+                            .labelStyle(.iconOnly)
+                    }
+                    .buttonStyle(.bordered).help("复制继续会话命令")
+                    .accessibilityLabel("复制继续会话命令")
                 }
-                .buttonStyle(.borderedProminent).controlSize(.large).disabled(
-                    store.isLaunching || store.isMutatingSession
-                )
-                .help(L10n.string("在 %@ 中恢复此会话（⌘↩）", store.preferences.terminal.name))
-                Button {
-                    store.copyResumeCommand(session)
-                } label: {
-                    Label("复制继续会话命令", systemImage: "doc.on.doc")
-                        .labelStyle(.iconOnly)
-                }
-                .buttonStyle(.bordered).help("复制继续会话命令")
-                .accessibilityLabel("复制继续会话命令")
                 Button {
                     store.copy(session.id, message: L10n.string("已复制会话 ID"))
                 } label: {
@@ -121,8 +151,10 @@ struct SessionDetailView: View {
                 .accessibilityLabel("在 Finder 中显示项目目录")
                 Spacer(minLength: 0)
                 Menu {
-                    Toggle("显示工具调用", isOn: $store.includeTools)
-                    Divider()
+                    if store.selectedAgentCapabilities.contains(.toolMessages) {
+                        Toggle("显示工具调用", isOn: $store.includeTools)
+                        Divider()
+                    }
                     Button("导出当前已加载对话…", action: store.exportTranscript).disabled(store.transcript.messages.isEmpty)
                     Button("刷新对话") { Task { await store.loadTranscript(forceRefresh: true) } }
                         .disabled(store.isMutatingSession)
@@ -132,46 +164,55 @@ struct SessionDetailView: View {
                 .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().help("更多会话操作")
             }
             .font(.system(size: 12)).controlSize(.regular)
-            HStack(spacing: 8) {
-                Button {
-                    Task { await store.setSessionArchived(session, archived: !session.isArchived) }
-                } label: {
-                    if store.archivingSessionID == session.id {
-                        HStack(spacing: 6) {
-                            ProgressView().controlSize(.mini)
-                            Text(
-                                store.isRestoringSession ? L10n.string("正在取消归档…") : L10n.string("正在归档…")
-                            )
+            if store.selectedAgentCapabilities.contains(.archive)
+                || store.selectedAgentCapabilities.contains(.delete)
+            {
+                HStack(spacing: 8) {
+                    if store.selectedAgentCapabilities.contains(.archive) {
+                        Button {
+                            Task { await store.setSessionArchived(session, archived: !session.isArchived) }
+                        } label: {
+                            if store.archivingSessionID == session.id {
+                                HStack(spacing: 6) {
+                                    ProgressView().controlSize(.mini)
+                                    Text(
+                                        store.isRestoringSession
+                                            ? L10n.string("正在取消归档…") : L10n.string("正在归档…")
+                                    )
+                                }
+                            } else {
+                                Label(
+                                    session.isArchived ? "取消归档" : "归档",
+                                    systemImage: session.isArchived ? "tray.and.arrow.up" : "archivebox")
+                            }
                         }
-                    } else {
-                        Label(
-                            session.isArchived ? "取消归档" : "归档",
-                            systemImage: session.isArchived ? "tray.and.arrow.up" : "archivebox")
+                        .disabled(!store.canArchiveSession)
+                        .help(session.isArchived ? "将此会话移回项目会话列表" : "将此会话移到已归档列表")
                     }
-                }
-                .disabled(!store.canArchiveSession)
-                .help(session.isArchived ? "将此会话移回项目会话列表" : "将此会话移到已归档列表")
-                Button(role: .destructive) {
-                    store.requestSessionDeletion(session)
-                } label: {
-                    if store.deletingSessionID == session.id {
-                        HStack(spacing: 6) {
-                            ProgressView().controlSize(.mini)
-                            Text("正在删除…")
+                    if store.selectedAgentCapabilities.contains(.delete) {
+                        Button(role: .destructive) {
+                            store.requestSessionDeletion(session)
+                        } label: {
+                            if store.deletingSessionID == session.id {
+                                HStack(spacing: 6) {
+                                    ProgressView().controlSize(.mini)
+                                    Text("正在删除…")
+                                }
+                            } else {
+                                Label("删除", systemImage: "trash")
+                            }
                         }
-                    } else {
-                        Label("删除", systemImage: "trash")
+                        .disabled(!store.canDeleteSession)
+                        .help(store.isBatchSelecting ? "永久删除此会话及其派生子会话" : "永久删除此会话及其派生子会话（⌘⌫）")
+                        .accessibilityLabel(
+                            store.deletingSessionID == session.id
+                                ? L10n.string("正在删除会话") : L10n.string("删除会话")
+                        )
                     }
+                    Spacer(minLength: 0)
                 }
-                .disabled(!store.canDeleteSession)
-                .help(store.isBatchSelecting ? "永久删除此会话及其派生子会话" : "永久删除此会话及其派生子会话（⌘⌫）")
-                .accessibilityLabel(
-                    store.deletingSessionID == session.id
-                        ? L10n.string("正在删除会话") : L10n.string("删除会话")
-                )
-                Spacer(minLength: 0)
+                .buttonStyle(.bordered).font(.system(size: 12)).controlSize(.regular)
             }
-            .buttonStyle(.bordered).font(.system(size: 12)).controlSize(.regular)
         }
         .padding(.horizontal, 26).padding(.top, 22).padding(.bottom, 21)
     }
@@ -183,6 +224,7 @@ struct SessionDetailView: View {
             loadEarlier: { Task { await store.loadEarlierMessages() } }, copy: store.copy
         )
         .id(store.selectedSessionID)
+        .environment(\.assistantAgentName, AgentSwitcher.title(for: store.selectedAgent))
     }
 }
 
@@ -216,6 +258,7 @@ struct MessageView: View {
     let copy: (String, String) -> Void
     @State private var visibleCharacterCount = MessagePresentation.initialCharacterCount
     @State private var toolExpanded = false
+    @Environment(\.assistantAgentName) private var assistantAgentName
 
     var body: some View {
         VStack(alignment: .leading, spacing: 13) {
@@ -226,7 +269,8 @@ struct MessageView: View {
                 )
                 .font(.system(size: 16)).foregroundStyle(
                     message.role == .assistant ? Color.accentColor : Color.secondary)
-                Text(message.role.label).font(.system(size: 12, weight: .semibold))
+                Text(message.role == .assistant ? assistantAgentName : message.role.label)
+                    .font(.system(size: 12, weight: .semibold))
                 if message.role == .tool { Text(message.kind).font(.caption).foregroundStyle(.secondary).lineLimit(1) }
                 if let timestamp = message.timestamp {
                     Text(timestamp.formatted(date: .omitted, time: .shortened)).font(.system(size: 10)).foregroundStyle(

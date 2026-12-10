@@ -25,10 +25,12 @@ struct CodexSessionsApp: App {
                     .disabled(store.isDeletionInteractionLocked)
             }
             CommandGroup(replacing: .newItem) {
-                Button(L10n.string("新建 Codex 会话"), action: store.newSession).keyboardShortcut("n")
-                    .disabled(
-                        store.isLaunching || store.isMutatingSession
-                            || (store.selectedProject == nil && store.selectedSession == nil))
+                if store.selectedAgentCapabilities.contains(.createSession) {
+                    Button(L10n.string("新建 Codex 会话"), action: store.newSession).keyboardShortcut("n")
+                        .disabled(
+                            store.isLaunching || store.isMutatingSession
+                                || (store.selectedProject == nil && store.selectedSession == nil))
+                }
             }
             CommandGroup(after: .toolbar) {
                 Picker(L10n.string("外观"), selection: Binding(get: { store.appearance }, set: store.setAppearance)) {
@@ -37,6 +39,10 @@ struct CodexSessionsApp: App {
                     }
                 }
                 .disabled(store.isDeletionInteractionLocked)
+            }
+            CommandMenu(L10n.string("Agent")) {
+                AgentSwitcher(store: store)
+                    .disabled(store.isDeletionInteractionLocked)
             }
             CommandGroup(replacing: .help) {
                 Button(L10n.string("导出诊断日志…"), systemImage: "doc.text.magnifyingglass", action: store.exportDiagnostics)
@@ -72,30 +78,34 @@ struct CodexSessionsApp: App {
                     .keyboardShortcut("e", modifiers: [.command, .shift])
                     .disabled(store.isDeletionInteractionLocked || store.transcript.messages.isEmpty)
                 Divider()
-                Button(L10n.string(store.selectedSession?.isArchived == true ? "取消归档选中会话" : "归档选中会话")) {
-                    if let session = store.selectedSession {
-                        Task { await store.setSessionArchived(session, archived: !session.isArchived) }
+                if store.selectedAgentCapabilities.contains(.archive) {
+                    Button(L10n.string(store.selectedSession?.isArchived == true ? "取消归档选中会话" : "归档选中会话")) {
+                        if let session = store.selectedSession {
+                            Task { await store.setSessionArchived(session, archived: !session.isArchived) }
+                        }
                     }
+                    .disabled(store.selectedSession == nil || !store.canArchiveSession)
                 }
-                .disabled(store.selectedSession == nil || !store.canArchiveSession)
-                Button(
-                    store.isBatchSelecting
-                        ? L10n.string("删除勾选的 %ld 个会话…", store.batchSelectedSessionIDs.count)
-                        : L10n.string("删除选中会话…"),
-                    role: .destructive
-                ) {
-                    if store.isBatchSelecting {
-                        store.requestBatchSessionDeletion()
-                    } else if let session = store.selectedSession {
-                        store.requestSessionDeletion(session)
+                if store.selectedAgentCapabilities.contains(.delete) {
+                    Button(
+                        store.isBatchSelecting
+                            ? L10n.string("删除勾选的 %ld 个会话…", store.batchSelectedSessionIDs.count)
+                            : L10n.string("删除选中会话…"),
+                        role: .destructive
+                    ) {
+                        if store.isBatchSelecting {
+                            store.requestBatchSessionDeletion()
+                        } else if let session = store.selectedSession {
+                            store.requestSessionDeletion(session)
+                        }
                     }
+                    .keyboardShortcut(.delete, modifiers: .command)
+                    .disabled(
+                        !store.canDeleteSession
+                            || (store.isBatchSelecting
+                                ? store.batchSelectedSessionIDs.isEmpty : store.selectedSession == nil)
+                    )
                 }
-                .keyboardShortcut(.delete, modifiers: .command)
-                .disabled(
-                    !store.canDeleteSession
-                        || (store.isBatchSelecting
-                            ? store.batchSelectedSessionIDs.isEmpty : store.selectedSession == nil)
-                )
             }
         }
         Settings {
@@ -103,6 +113,7 @@ struct CodexSessionsApp: App {
                 .environment(\.locale, store.language.locale)
         }
     }
+
 }
 
 extension Notification.Name {

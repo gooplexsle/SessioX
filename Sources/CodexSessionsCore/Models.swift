@@ -32,6 +32,7 @@ public enum ProjectPath {
 
 public struct SessionRecord: Identifiable, Hashable, Sendable {
     public let id: String
+    public var agentID: AgentID
     public var projectPath: String
     public var title: String
     public var preview: String
@@ -49,10 +50,11 @@ public struct SessionRecord: Identifiable, Hashable, Sendable {
         id: String, projectPath: String, title: String, preview: String = "",
         createdAt: Date, updatedAt: Date, model: String = "", branch: String = "",
         source: String = "", runtimeStatus: SessionRuntimeStatus = .unknown, historyMode: String = "legacy",
-        isArchived: Bool = false,
+        isArchived: Bool = false, agentID: AgentID = .codex,
         isSubagent: Bool = false
     ) {
         self.id = id
+        self.agentID = agentID
         self.projectPath = ProjectPath.canonical(projectPath)
         self.title = title.trimmingCharacters(in: .whitespacesAndNewlines)
         self.preview = preview
@@ -86,7 +88,7 @@ public struct ProjectRecord: Identifiable, Hashable {
     }
 }
 
-public enum MessageRole: String, Sendable {
+public enum MessageRole: String, Hashable, Sendable {
     case user, assistant, tool
     public var label: String {
         switch self {

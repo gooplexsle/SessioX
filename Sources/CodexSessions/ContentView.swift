@@ -33,11 +33,20 @@ struct ContentView: View {
                     Image(systemName: "arrow.clockwise")
                 }
                 .help("刷新会话（⌘R）").disabled(store.isLoading || store.isMutatingSession || isDeletionInteractionBlocked)
-                Button(action: store.newSession) { Label("新建会话", systemImage: "square.and.pencil") }
-                    .help("在当前项目新建 Codex 会话（⌘N）")
-                    .disabled(
-                        store.isLaunching || store.isMutatingSession || isDeletionInteractionBlocked
-                            || (store.selectedProject == nil && store.selectedSession == nil))
+                if store.selectedAgentCapabilities.contains(.createSession) {
+                    Button(action: store.newSession) { Label("新建会话", systemImage: "square.and.pencil") }
+                        .help(
+                            L10n.string("在当前项目新建 Codex 会话（⌘N）")
+                                .replacingOccurrences(
+                                    of: "Codex", with: AgentSwitcher.title(for: store.selectedAgent))
+                        )
+                        .disabled(
+                            store.isLaunching || store.isMutatingSession || isDeletionInteractionBlocked
+                                || (store.selectedProject == nil && store.selectedSession == nil))
+                }
+                AgentSwitcher(store: store, showsCurrentAgent: true)
+                    .pickerStyle(.menu)
+                    .disabled(isDeletionInteractionBlocked)
             }
         }
         .overlay(alignment: .bottom) {

@@ -38,6 +38,7 @@ struct AttachedThreadDeletionDetails: Identifiable {
 
 @MainActor
 final class AppStore: ObservableObject {
+    @Published private(set) var selectedAgent: AgentID = .codex
     @Published var sessions: [SessionRecord] = [] {
         didSet { reconcileBatchSelection() }
     }
@@ -134,10 +135,12 @@ final class AppStore: ObservableObject {
     private var toastTask: Task<Void, Never>?
     private let diagnostics: AppDiagnostics
     private let terminalLauncher: TerminalLauncher
+    private let agentProviderRegistry: AgentProviderRegistry?
+    private var activeSessionLoadTask: Task<SessionSnapshot, Error>?
 
     init(
         repository: SessionRepository? = nil, preferencesURL: URL? = nil, demo: Bool? = nil,
-        diagnosticLog: DiagnosticLog? = nil
+        diagnosticLog: DiagnosticLog? = nil, agentProviderRegistry: AgentProviderRegistry? = nil
     ) {
         let demoMode = demo ?? ProcessInfo.processInfo.arguments.contains("--demo")
         isDemo = demoMode
@@ -149,6 +152,9 @@ final class AppStore: ObservableObject {
         preferencesFile = PreferencesFile(url: preferencesLocation)
         terminalLauncher = TerminalLauncher(preferencesURL: preferencesLocation)
         self.repository = repository
+        self.agentProviderRegistry =
+            agentProviderRegistry
+            ?? (try? AgentProviderRegistry(providers: [ClaudeCodeSessionProvider()]))
         var startupError: Error?
         var startupErrorFields: [String: String]?
         if !isDemo {
@@ -158,13 +164,14 @@ final class AppStore: ObservableObject {
             }
         }
         L10n.setLanguage(preferences.language)
+        selectedAgent = preferences.selectedAgent
         preferences.appearance = (AppAppearance(rawValue: preferences.appearance) ?? .system).rawValue
         if let project = preferences.selectedProject {
             navigation = .project(project)
         } else {
             navigation = .scope(SessionScope(rawValue: preferences.scope) ?? .all)
         }
-        selectedSessionID = preferences.selectedSessionID
+        selectedSessionID = preferences.selectedSessionID(for: selectedAgent)
         errorMessage = startupError.map {
             L10n.string("应用偏好无法读取，已使用默认设置。原文件保持不变。%@", $0.localizedDescription)
         }
@@ -193,30 +200,52 @@ final class AppStore: ObservableObject {
 
     var visibleSessions: [SessionRecord] {
         SessionQuery.filter(
-            sessions, project: selectedProject, scope: scope, search: search,
-            favorites: preferences.favoriteSessions, showSubagents: preferences.showSubagents, sort: sort)
+            agentSessions, project: selectedProject, scope: scope, search: search,
+            favorites: preferences.favoriteSessionIDs(for: selectedAgent),
+            showSubagents: preferences.showSubagents, sort: sort)
+    }
+
+    var agentSessions: [SessionRecord] { sessions.filter { $0.agentID == selectedAgent } }
+
+    var selectedAgentCapabilities: AgentCapabilities {
+        if selectedAgent == .codex {
+            return [.readSessions, .viewTranscript, .resume, .archive, .delete, .toolMessages, .createSession]
+        }
+        return agentProviderRegistry?.provider(for: selectedAgent)?.descriptor.capabilities ?? []
     }
 
     var projects: [ProjectRecord] {
         SessionQuery.projects(
-            sessions: sessions, favorites: preferences.favoriteProjects,
-            showSubagents: preferences.showSubagents, knownProjects: preferences.knownProjects
+            sessions: agentSessions, favorites: selectedAgent == .codex ? preferences.favoriteProjects : [],
+            showSubagents: preferences.showSubagents,
+            knownProjects: selectedAgent == .codex ? preferences.knownProjects : []
         )
         .filter { !isProjectRemoved($0.path) }
     }
 
-    var selectedSession: SessionRecord? { sessions.first { $0.id == selectedSessionID } }
+    var selectedSession: SessionRecord? {
+        agentSessions.first { $0.id == selectedSessionID }
+    }
     var isDeletingSession: Bool { deletingSessionID != nil }
     var isDeletionInteractionLocked: Bool { isDeletingSession || isRefreshingAfterDeletion }
     var isMutatingSession: Bool { isDeletingSession || archivingSessionID != nil || isRefreshingAfterDeletion }
-    var canDeleteSession: Bool { !isMutatingSession && !isLoading && !isLaunching }
-    var canArchiveSession: Bool { canDeleteSession }
-    var canAddProject: Bool { !isLoading && !isMutatingSession }
+    var canDeleteSession: Bool {
+        selectedAgent == .codex && selectedAgentCapabilities.contains(.delete) && !isMutatingSession
+            && !isLoading && !isLaunching
+    }
+    var canArchiveSession: Bool {
+        selectedAgent == .codex && selectedAgentCapabilities.contains(.archive) && !isMutatingSession
+            && !isLoading && !isLaunching
+    }
+    var canAddProject: Bool {
+        selectedAgent == .codex && selectedAgentCapabilities.contains(.createSession)
+            && !isLoading && !isMutatingSession
+    }
     var supportsBatchSelection: Bool { selectedProject != nil || scope == .archived }
     var canBatchSelect: Bool { supportsBatchSelection && canDeleteSession }
     var pageTitle: String { selectedProject.map { URL(fileURLWithPath: $0).lastPathComponent } ?? scope.title }
     var activeSessionCount: Int {
-        sessions.filter { !$0.isArchived && (preferences.showSubagents || !$0.isSubagent) }.count
+        agentSessions.filter { !$0.isArchived && (preferences.showSubagents || !$0.isSubagent) }.count
     }
     var appearance: AppAppearance { AppAppearance(rawValue: preferences.appearance) ?? .system }
     var language: AppLanguage { preferences.language }
@@ -238,10 +267,64 @@ final class AppStore: ObservableObject {
         savePreferences()
     }
 
+    func selectAgent(_ agent: AgentID) {
+        guard agent != selectedAgent, !isDeletingSession, archivingSessionID == nil,
+            !isRefreshingAfterDeletion
+        else { return }
+
+        preferences.setSelectedSessionID(selectedSessionID, for: selectedAgent)
+        activeSessionLoadTask?.cancel()
+        activeSessionLoadTask = nil
+        refreshRequest = UUID()
+        cancelTranscriptRequest()
+        transcriptCache.removeAll()
+        clearDisplayedTranscript()
+        sessions = []
+        warnings = []
+        errorMessage = nil
+        lastRefreshed = nil
+        isLoading = false
+        isLoadingTranscript = false
+        pendingSessionDeletion = nil
+        deletionRecoveryBaseline = nil
+        activeDeletionBaseline = nil
+        activeDeletionProgress = nil
+        sessionDeletionRecovery = nil
+        clearAttachedThreadDetails()
+        isBatchSelecting = false
+        batchSelectedSessionIDs = []
+        deletionProgressText = nil
+        deletedSessionIDs = []
+        sessionEventOverlays = [:]
+        sessionEventRevision = 0
+        showArchivedInProject = false
+        // Invalidate confirmations and notification callbacks captured for the previous agent.
+        connectionID = UUID()
+        notificationTask?.cancel()
+        notificationTask = nil
+        if client != nil {
+            let previousClient = client
+            client = nil
+            repository = nil
+            Task { await previousClient?.disconnect() }
+        }
+        navigation = .scope(.all)
+        preferences.selectedProject = nil
+        preferences.scope = SessionScope.all.rawValue
+        preferences.selectedAgent = agent
+        selectedAgent = agent
+        selectedSessionID = preferences.selectedSessionID(for: agent)
+        if !selectedAgentCapabilities.contains(.toolMessages) { includeTools = false }
+        savePreferences()
+        refreshRevision += 1
+        Task { await refresh() }
+    }
+
     func count(for scope: SessionScope) -> Int {
         SessionQuery.filter(
-            sessions, project: nil, scope: scope, search: "",
-            favorites: preferences.favoriteSessions, showSubagents: preferences.showSubagents
+            agentSessions, project: nil, scope: scope, search: "",
+            favorites: preferences.favoriteSessionIDs(for: selectedAgent),
+            showSubagents: preferences.showSubagents
         ).count
     }
 
@@ -253,21 +336,50 @@ final class AppStore: ObservableObject {
         }
         let request = UUID()
         refreshRequest = request
+        let agent = selectedAgent
         isLoading = true
         diagnostics.recordRefreshStarted(reason: "launch_or_manual", showSubagents: preferences.showSubagents)
-        defer { if refreshRequest == request { isLoading = false } }
+        defer {
+            if refreshRequest == request {
+                isLoading = false
+                activeSessionLoadTask = nil
+            }
+        }
         do {
             if isDemo {
-                sessions = DemoData.sessions
+                sessions = agent == .codex ? DemoData.sessions : []
             } else {
-                let repository = try connectedRepository()
                 let sourceConnection = connectionID
                 let eventRevision = sessionEventRevision
-                let snapshot = try await repository.loadSessions(showSubagents: preferences.showSubagents)
-                recordThreadListResult(snapshot, connection: sourceConnection)
-                guard refreshRequest == request, connectionID == sourceConnection, !Task.isCancelled else { return }
-                sessions = mergedSessions(from: snapshot, since: eventRevision)
-                rememberProjects(from: sessions)
+                let showSubagents = preferences.showSubagents
+                let task: Task<SessionSnapshot, Error>
+                if agent == .codex {
+                    let repository = try connectedRepository()
+                    task = Task { try await repository.loadSessions(showSubagents: showSubagents) }
+                } else if let provider = agentProviderRegistry?.provider(for: agent) {
+                    task = Task { try await provider.loadSessions(showSubagents: showSubagents) }
+                } else {
+                    throw AgentSessionFailure(message: L10n.string("%@ 会话服务当前不可用。", agent.displayName))
+                }
+                activeSessionLoadTask = task
+                let snapshot = try await withTaskCancellationHandler {
+                    try await task.value
+                } onCancel: {
+                    task.cancel()
+                }
+                if agent == .codex { recordThreadListResult(snapshot, connection: sourceConnection) }
+                guard refreshRequest == request, connectionID == sourceConnection,
+                    selectedAgent == agent, !Task.isCancelled
+                else { return }
+                if agent == .codex {
+                    let codexSnapshot = SessionSnapshot(
+                        sessions: snapshot.sessions.filter { $0.agentID == .codex },
+                        warnings: snapshot.warnings, source: snapshot.source)
+                    sessions = mergedSessions(from: codexSnapshot, since: eventRevision)
+                    rememberProjects(from: sessions)
+                } else {
+                    sessions = snapshot.sessions.filter { $0.agentID == agent }
+                }
                 warnings = snapshot.warnings
             }
             lastRefreshed = Date()
@@ -329,7 +441,7 @@ final class AppStore: ObservableObject {
     func persistSelection() {
         preferences.selectedProject = selectedProject
         preferences.scope = scope.rawValue
-        preferences.selectedSessionID = selectedSessionID
+        preferences.setSelectedSessionID(selectedSessionID, for: selectedAgent)
         savePreferences()
     }
 
@@ -350,7 +462,9 @@ final class AppStore: ObservableObject {
             canLoadEarlierMessages = false
             return
         }
-        let key = TranscriptCacheKey(sessionID: session.id, includeTools: includeTools)
+        let effectiveIncludeTools = includeTools && selectedAgentCapabilities.contains(.toolMessages)
+        let key = TranscriptCacheKey(
+            agentID: session.agentID, sessionID: session.id, includeTools: effectiveIncludeTools)
         if forceRefresh { transcriptCache.remove(key) }
         if !forceRefresh, let cached = transcriptCache.value(for: key, session: session) {
             displayTranscript(cached, key: key)
@@ -376,15 +490,27 @@ final class AppStore: ObservableObject {
                         session: session, transcript: Transcript(messages: DemoData.messages(for: session))), key: key)
                 return
             }
-            let repository = try connectedRepository()
-            let task = Task { () throws -> CachedTranscript in
-                if session.historyMode == "paginated" {
-                    let page = try await repository.loadTranscriptPage(for: session, includeTools: key.includeTools)
-                    return CachedTranscript(session: session, page: page)
+            let task: Task<CachedTranscript, Error>
+            if session.agentID == .codex {
+                let repository = try connectedRepository()
+                task = Task { () throws -> CachedTranscript in
+                    if session.historyMode == "paginated" {
+                        let page = try await repository.loadTranscriptPage(
+                            for: session, includeTools: key.includeTools)
+                        return CachedTranscript(session: session, page: page)
+                    }
+                    let history = try await repository.loadTranscript(
+                        for: session, includeTools: key.includeTools, limit: 200)
+                    return CachedTranscript(session: session, transcript: history)
                 }
-                let history = try await repository.loadTranscript(
-                    for: session, includeTools: key.includeTools, limit: 200)
-                return CachedTranscript(session: session, transcript: history)
+            } else if let provider = agentProviderRegistry?.provider(for: session.agentID) {
+                task = Task { () throws -> CachedTranscript in
+                    let history = try await provider.loadTranscript(
+                        for: session, includeTools: key.includeTools, limit: 200)
+                    return CachedTranscript(session: session, transcript: history)
+                }
+            } else {
+                throw AgentSessionFailure(message: L10n.string("%@ 对话服务当前不可用。", session.agentID.displayName))
             }
             transcriptTask = task
             let result = try await withTaskCancellationHandler {
@@ -393,7 +519,8 @@ final class AppStore: ObservableObject {
                 task.cancel()
             }
             guard transcriptRequest == request, !Task.isCancelled,
-                selectedSessionID == key.sessionID, includeTools == key.includeTools
+                selectedAgent == key.agentID, selectedSessionID == key.sessionID,
+                effectiveIncludeTools == key.includeTools
             else { return }
             transcriptCache.insert(result, for: key)
             displayTranscript(result, key: key)
@@ -409,7 +536,9 @@ final class AppStore: ObservableObject {
             var history = currentTranscript,
             history.canLoadEarlier
         else { return }
-        let key = TranscriptCacheKey(sessionID: session.id, includeTools: includeTools)
+        let effectiveIncludeTools = includeTools && selectedAgentCapabilities.contains(.toolMessages)
+        let key = TranscriptCacheKey(
+            agentID: session.agentID, sessionID: session.id, includeTools: effectiveIncludeTools)
         guard displayedTranscriptKey == key else { return }
         cancelTranscriptRequest()
         let request = UUID()
@@ -422,19 +551,31 @@ final class AppStore: ObservableObject {
             }
         }
         do {
-            let repository = try connectedRepository()
-            let task = Task { () throws -> CachedTranscript in
-                if session.historyMode == "paginated" {
-                    guard let cursor = history.nextCursor else { return history }
-                    let page = try await repository.loadTranscriptPage(
-                        for: session, includeTools: key.includeTools, cursor: cursor)
-                    try history.prepend(page)
-                    return history
+            let task: Task<CachedTranscript, Error>
+            if session.agentID == .codex {
+                let repository = try connectedRepository()
+                task = Task { () throws -> CachedTranscript in
+                    if session.historyMode == "paginated" {
+                        guard let cursor = history.nextCursor else { return history }
+                        let page = try await repository.loadTranscriptPage(
+                            for: session, includeTools: key.includeTools, cursor: cursor)
+                        try history.prepend(page)
+                        return history
+                    }
+                    let limit = min(history.legacyLimit + 300, 10_000)
+                    let result = try await repository.loadTranscript(
+                        for: session, includeTools: key.includeTools, limit: limit)
+                    return CachedTranscript(session: session, transcript: result, legacyLimit: limit)
                 }
+            } else if let provider = agentProviderRegistry?.provider(for: session.agentID) {
                 let limit = min(history.legacyLimit + 300, 10_000)
-                let result = try await repository.loadTranscript(
-                    for: session, includeTools: key.includeTools, limit: limit)
-                return CachedTranscript(session: session, transcript: result, legacyLimit: limit)
+                task = Task { () throws -> CachedTranscript in
+                    let result = try await provider.loadTranscript(
+                        for: session, includeTools: key.includeTools, limit: limit)
+                    return CachedTranscript(session: session, transcript: result, legacyLimit: limit)
+                }
+            } else {
+                throw AgentSessionFailure(message: L10n.string("%@ 对话服务当前不可用。", session.agentID.displayName))
             }
             transcriptTask = task
             let result = try await withTaskCancellationHandler {
@@ -443,7 +584,8 @@ final class AppStore: ObservableObject {
                 task.cancel()
             }
             guard transcriptRequest == request, !Task.isCancelled,
-                selectedSessionID == key.sessionID, includeTools == key.includeTools
+                selectedAgent == key.agentID, selectedSessionID == key.sessionID,
+                effectiveIncludeTools == key.includeTools
             else { return }
             transcriptCache.insert(result, for: key)
             displayTranscript(result, key: key)
@@ -473,7 +615,7 @@ final class AppStore: ObservableObject {
             showToast(L10n.string("演示模式不删除真实会话"))
             return
         }
-        guard canDeleteSession, errorMessage == nil,
+        guard canDeleteSession, session.agentID == .codex, errorMessage == nil,
             let current = sessions.first(where: { $0.id == session.id })
         else { return }
         pendingSessionDeletion = SessionDeletionRequest(session: current, connectionID: connectionID)
@@ -609,7 +751,7 @@ final class AppStore: ObservableObject {
     }
 
     private func canConfirmSessionDeletion(_ confirmation: SessionDeletionRequest) -> Bool {
-        guard confirmation.connectionID == connectionID else { return false }
+        guard selectedAgent == .codex, confirmation.connectionID == connectionID else { return false }
         switch confirmation.source {
         case .listedSessions:
             if confirmation.isBatch {
@@ -620,7 +762,9 @@ final class AppStore: ObservableObject {
                     return ThreadMetadata(session: current) == target
                 }
             }
-            return confirmation.sessions.contains { target in sessions.contains { $0.id == target.id } }
+            return confirmation.sessions.contains { target in
+                sessions.contains { $0.id == target.id && $0.agentID == .codex }
+            }
         case .inspectedAttachedThread(let detailsID):
             guard confirmation.sessions.count == 1, let details = attachedThreadDeletionDetails,
                 details.id == detailsID, details.connectionID == connectionID,
@@ -684,7 +828,9 @@ final class AppStore: ObservableObject {
     }
 
     func confirmSessionDeletion(_ confirmation: SessionDeletionRequest) async {
-        guard !isDemo, canDeleteSession, canConfirmSessionDeletion(confirmation) else { return }
+        guard !isDemo, selectedAgent == .codex, canDeleteSession, canConfirmSessionDeletion(confirmation) else {
+            return
+        }
         pendingSessionDeletion = nil
         let repository: SessionRepository
         do { repository = try connectedRepository() } catch {
@@ -824,12 +970,11 @@ final class AppStore: ObservableObject {
         deletedSessionIDs.formUnion(identifiers)
         for identifier in identifiers { sessionEventOverlays.removeValue(forKey: identifier) }
         rememberProjects(from: sessions)
-        guard
-            sessions.contains(where: { identifiers.contains($0.id) })
-                || !preferences.favoriteSessions.isDisjoint(with: identifiers)
+        let favoriteIDs = preferences.favoriteSessionIDs(for: selectedAgent)
+        guard sessions.contains(where: { identifiers.contains($0.id) }) || !favoriteIDs.isDisjoint(with: identifiers)
         else { return }
         sessions.removeAll { identifiers.contains($0.id) }
-        preferences.favoriteSessions.subtract(identifiers)
+        preferences.setFavoriteSessionIDs(favoriteIDs.subtracting(identifiers), for: selectedAgent)
         if let pendingSessionDeletion, pendingSessionDeletion.sessions.allSatisfy({ deletedSessionIDs.contains($0.id) })
         {
             self.pendingSessionDeletion = nil
@@ -907,7 +1052,8 @@ final class AppStore: ObservableObject {
             let remainingProjects = Set(records.map(\.projectPath))
             let missingIDs = baseline.sessionIDs.subtracting(remainingIDs)
             deletedSessionIDs.formUnion(missingIDs)
-            preferences.favoriteSessions.subtract(missingIDs)
+            preferences.setFavoriteSessionIDs(
+                preferences.favoriteSessionIDs(for: selectedAgent).subtracting(missingIDs), for: selectedAgent)
             preferences.favoriteProjects.subtract(baseline.projectPaths.subtracting(remainingProjects))
             if let path = selectedProject, baseline.projectPaths.contains(ProjectPath.canonical(path)),
                 !remainingProjects.contains(ProjectPath.canonical(path))
@@ -997,7 +1143,8 @@ final class AppStore: ObservableObject {
             showToast(L10n.string("演示模式不修改真实会话"))
             return
         }
-        guard canArchiveSession, let current = sessions.first(where: { $0.id == session.id }),
+        guard selectedAgent == .codex, session.agentID == .codex, canArchiveSession,
+            let current = sessions.first(where: { $0.id == session.id }),
             current.isArchived != archived
         else { return }
         let repository: SessionRepository
@@ -1078,18 +1225,20 @@ final class AppStore: ObservableObject {
     }
 
     func toggleFavorite(_ session: SessionRecord) {
-        guard !isMutatingSession, !isLoading else { return }
-        if preferences.favoriteSessions.contains(session.id) {
-            preferences.favoriteSessions.remove(session.id)
+        guard !isMutatingSession, !isLoading, session.agentID == selectedAgent else { return }
+        var favoriteIDs = preferences.favoriteSessionIDs(for: selectedAgent)
+        if favoriteIDs.contains(session.id) {
+            favoriteIDs.remove(session.id)
         } else {
-            preferences.favoriteSessions.insert(session.id)
+            favoriteIDs.insert(session.id)
         }
+        preferences.setFavoriteSessionIDs(favoriteIDs, for: selectedAgent)
         savePreferences()
         reconcileSelection()
     }
 
     func toggleProjectFavorite(_ path: String) {
-        guard !isMutatingSession, !isLoading else { return }
+        guard selectedAgent == .codex, !isMutatingSession, !isLoading else { return }
         if preferences.favoriteProjects.contains(path) {
             preferences.favoriteProjects.remove(path)
         } else {
@@ -1197,8 +1346,18 @@ final class AppStore: ObservableObject {
     }
 
     func resume(_ session: SessionRecord, in terminal: TerminalApplication? = nil) {
-        guard !isMutatingSession else { return }
-        launch(projectPath: session.projectPath, sessionID: session.id, terminal: terminal)
+        guard !isMutatingSession, session.agentID == selectedAgent,
+            selectedAgentCapabilities.contains(.resume)
+        else { return }
+        guard session.agentID != .codex else {
+            launch(projectPath: session.projectPath, sessionID: session.id, terminal: terminal)
+            return
+        }
+        guard let command = agentProviderRegistry?.provider(for: session.agentID)?.resumeCommand(for: session) else {
+            errorMessage = L10n.string("无法继续 %@ 会话。", session.agentID.displayName)
+            return
+        }
+        launch(command: command, terminal: terminal ?? preferences.terminal)
     }
 
     func openTerminal(_ path: String, in terminal: TerminalApplication? = nil) {
@@ -1207,6 +1366,7 @@ final class AppStore: ObservableObject {
 
     func newSession() {
         guard !isDeletionInteractionLocked else { return }
+        guard selectedAgent == .codex, selectedAgentCapabilities.contains(.createSession) else { return }
         guard let path = selectedProject ?? selectedSession?.projectPath,
             projects.contains(where: { $0.path == path })
         else {
@@ -1217,7 +1377,17 @@ final class AppStore: ObservableObject {
     }
 
     func copyResumeCommand(_ session: SessionRecord) {
-        guard !isDeletionInteractionLocked else { return }
+        guard !isDeletionInteractionLocked, session.agentID == selectedAgent,
+            selectedAgentCapabilities.contains(.resume)
+        else { return }
+        if session.agentID != .codex {
+            guard let command = agentProviderRegistry?.provider(for: session.agentID)?.resumeCommand(for: session)
+            else {
+                return
+            }
+            copy(command.shellCommand, message: L10n.string("已复制继续会话命令"))
+            return
+        }
         let defaultHome = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".codex")
         let effectiveHome = codexHome.standardizedFileURL.resolvingSymlinksInPath()
         let inheritedHome =
@@ -1508,6 +1678,27 @@ final class AppStore: ObservableObject {
                 guard let self else { return }
                 if selectedTerminal != .ghostty { isLaunching = false }
                 defer { if selectedTerminal == .ghostty { isLaunching = false } }
+                switch result {
+                case .success(let message): showToast(message)
+                case .failure(let error): errorMessage = error.localizedDescription
+                }
+            }
+        } catch { errorMessage = error.localizedDescription }
+    }
+
+    private func launch(command: AgentResumeCommand, terminal: TerminalApplication) {
+        guard !isDemo else {
+            showToast(L10n.string("演示模式不启动真实会话"))
+            return
+        }
+        guard !isLaunching, !isMutatingSession else { return }
+        do {
+            try terminalLauncher.launch(
+                command: command, terminal: terminal,
+                onStart: { isLaunching = true }
+            ) { [weak self] result in
+                guard let self else { return }
+                isLaunching = false
                 switch result {
                 case .success(let message): showToast(message)
                 case .failure(let error): errorMessage = error.localizedDescription

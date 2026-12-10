@@ -22,6 +22,7 @@ public enum TerminalApplication: String, Codable, CaseIterable, Identifiable, Se
 public struct AppPreferences: Codable, Sendable {
     public var favoriteProjects: Set<String> = []
     public var favoriteSessions: Set<String> = []
+    public var favoriteSessionsByAgent: [String: Set<String>] = [:]
     public var removedProjects: Set<String> = []
     public var knownProjects: Set<String> = []
     public var codexHomePath: String = ""
@@ -32,18 +33,25 @@ public struct AppPreferences: Codable, Sendable {
     public var terminal: TerminalApplication = .ghostty
     public var selectedProject: String?
     public var selectedSessionID: String?
+    public var selectedSessionIDsByAgent: [String: String] = [:]
+    public var selectedAgent: AgentID = .codex
     public var scope = "all"
     public init() {}
 
     enum CodingKeys: String, CodingKey {
-        case favoriteProjects, favoriteSessions, removedProjects, knownProjects, codexHomePath, codexExecutablePath
-        case showSubagents, appearance, language, terminal, selectedProject, selectedSessionID, scope
+        case favoriteProjects, favoriteSessions, favoriteSessionsByAgent, removedProjects, knownProjects
+        case codexHomePath, codexExecutablePath
+        case showSubagents, appearance, language, terminal, selectedProject, selectedSessionID
+        case selectedSessionIDsByAgent, selectedAgent, scope
     }
 
     public init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         favoriteProjects = try values.decodeIfPresent(Set<String>.self, forKey: .favoriteProjects) ?? []
         favoriteSessions = try values.decodeIfPresent(Set<String>.self, forKey: .favoriteSessions) ?? []
+        favoriteSessionsByAgent =
+            try values.decodeIfPresent(
+                [String: Set<String>].self, forKey: .favoriteSessionsByAgent) ?? [:]
         removedProjects = try values.decodeIfPresent(Set<String>.self, forKey: .removedProjects) ?? []
         knownProjects = try values.decodeIfPresent(Set<String>.self, forKey: .knownProjects) ?? []
         codexHomePath = try values.decodeIfPresent(String.self, forKey: .codexHomePath) ?? ""
@@ -54,7 +62,37 @@ public struct AppPreferences: Codable, Sendable {
         terminal = try values.decodeIfPresent(TerminalApplication.self, forKey: .terminal) ?? .ghostty
         selectedProject = try values.decodeIfPresent(String.self, forKey: .selectedProject)
         selectedSessionID = try values.decodeIfPresent(String.self, forKey: .selectedSessionID)
+        selectedSessionIDsByAgent =
+            try values.decodeIfPresent(
+                [String: String].self, forKey: .selectedSessionIDsByAgent) ?? [:]
+        selectedAgent = try values.decodeIfPresent(AgentID.self, forKey: .selectedAgent) ?? .codex
+        if selectedSessionIDsByAgent[AgentID.codex.rawValue] == nil, let selectedSessionID {
+            selectedSessionIDsByAgent[AgentID.codex.rawValue] = selectedSessionID
+        }
         scope = try values.decodeIfPresent(String.self, forKey: .scope) ?? "all"
+    }
+
+    public func favoriteSessionIDs(for agent: AgentID) -> Set<String> {
+        if agent == .codex { return favoriteSessions.union(favoriteSessionsByAgent[agent.rawValue] ?? []) }
+        return favoriteSessionsByAgent[agent.rawValue] ?? []
+    }
+
+    public mutating func setFavoriteSessionIDs(_ identifiers: Set<String>, for agent: AgentID) {
+        if agent == .codex {
+            favoriteSessions = identifiers
+            favoriteSessionsByAgent.removeValue(forKey: agent.rawValue)
+        } else {
+            favoriteSessionsByAgent[agent.rawValue] = identifiers
+        }
+    }
+
+    public func selectedSessionID(for agent: AgentID) -> String? {
+        selectedSessionIDsByAgent[agent.rawValue] ?? (agent == .codex ? selectedSessionID : nil)
+    }
+
+    public mutating func setSelectedSessionID(_ identifier: String?, for agent: AgentID) {
+        selectedSessionIDsByAgent[agent.rawValue] = identifier
+        if agent == .codex { selectedSessionID = identifier }
     }
 }
 

@@ -68,7 +68,9 @@ struct SessionListView: View {
                     }
                     .menuStyle(.borderlessButton).fixedSize()
                 }
-                if store.isBatchSelecting { batchSelectionActions(hasVisibleSessions: hasVisibleSessions) }
+                if store.isBatchSelecting && canShowBatchSelection {
+                    batchSelectionActions(hasVisibleSessions: hasVisibleSessions)
+                }
             }
             .fixedSize(horizontal: false, vertical: true)
             .padding(18)
@@ -87,11 +89,13 @@ struct SessionListView: View {
                             ? (showingArchived ? "archivebox" : "bubble.left") : "magnifyingglass")
                 } description: {
                     if showsNewSessionAction {
-                        Text("此项目还没有会话，点按“新建会话”在终端开始使用 Codex。")
+                        Text(emptyProjectDescription)
                     } else {
                         Text(
                             store.search.isEmpty
-                                ? (showingArchived ? "归档后的会话会显示在这里，可随时取消归档或永久删除。" : "在终端的项目目录使用 Codex 后，点按刷新读取会话。")
+                                ? (showingArchived
+                                    ? "归档后的会话会显示在这里，可随时取消归档或永久删除。"
+                                    : emptyAgentDescription)
                                 : "试试其他关键词，或清除搜索。")
                     }
                 } actions: {
@@ -101,8 +105,8 @@ struct SessionListView: View {
                         }
                         .buttonStyle(.borderedProminent)
                         .disabled(store.isLaunching || store.isMutatingSession)
-                        .help("在当前项目新建 Codex 会话（⌘N）")
-                        .accessibilityLabel("新建 Codex 会话")
+                        .help("在当前项目新建会话（⌘N）")
+                        .accessibilityLabel("新建会话")
                     }
                     if store.search.isEmpty {
                         Button("刷新会话") { Task { await store.refresh() } }.disabled(
@@ -110,7 +114,7 @@ struct SessionListView: View {
                     } else {
                         Button("清除搜索") { store.search = "" }
                     }
-                    SettingsLink { Text("检查 Codex 设置") }
+                    SettingsLink { Text("设置…") }
                         .disabled(store.isDeletionInteractionLocked)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -118,7 +122,7 @@ struct SessionListView: View {
                 List(selection: $store.selectedSessionID) {
                     ForEach(visibleSessions) { session in
                         HStack(alignment: .top, spacing: 9) {
-                            if store.isBatchSelecting {
+                            if store.isBatchSelecting && canShowBatchSelection {
                                 Toggle(
                                     "选择会话",
                                     isOn: Binding(
@@ -132,42 +136,52 @@ struct SessionListView: View {
                                 .accessibilityHint("加入或移出批量删除选择")
                             }
                             SessionRow(
-                                session: session, isFavorite: store.preferences.favoriteSessions.contains(session.id),
+                                session: session,
+                                isFavorite: store.preferences.favoriteSessionIDs(for: store.selectedAgent).contains(
+                                    session.id),
                                 showProject: store.selectedProject == nil, operationText: operationText(for: session))
                         }
                         .tag(session.id)
                         .listRowInsets(EdgeInsets(top: 13, leading: 14, bottom: 13, trailing: 14))
                         .contextMenu {
-                            Button("继续会话", systemImage: "arrow.turn.up.right") { store.resume(session) }
-                                .disabled(store.isLaunching || store.isMutatingSession)
+                            if store.selectedAgentCapabilities.contains(.resume) {
+                                Button("继续会话", systemImage: "arrow.turn.up.right") { store.resume(session) }
+                                    .disabled(store.isLaunching || store.isMutatingSession)
+                            }
                             Button(
-                                store.preferences.favoriteSessions.contains(session.id) ? "取消收藏" : "收藏会话",
-                                systemImage: store.preferences.favoriteSessions.contains(session.id)
+                                store.preferences.favoriteSessionIDs(for: store.selectedAgent).contains(session.id)
+                                    ? "取消收藏" : "收藏会话",
+                                systemImage: store.preferences.favoriteSessionIDs(for: store.selectedAgent).contains(
+                                    session.id)
                                     ? "star.slash" : "star"
                             ) {
                                 store.toggleFavorite(session)
                             }
-                            Button {
-                                Task { await store.setSessionArchived(session, archived: !session.isArchived) }
-                            } label: {
-                                Label(
-                                    session.isArchived ? "取消归档" : "归档会话",
-                                    systemImage: session.isArchived ? "tray.and.arrow.up" : "archivebox")
+                            if store.selectedAgentCapabilities.contains(.archive) {
+                                Button {
+                                    Task { await store.setSessionArchived(session, archived: !session.isArchived) }
+                                } label: {
+                                    Label(
+                                        session.isArchived ? "取消归档" : "归档会话",
+                                        systemImage: session.isArchived ? "tray.and.arrow.up" : "archivebox")
+                                }
+                                .disabled(!store.canArchiveSession)
                             }
-                            .disabled(!store.canArchiveSession)
                             if store.isProjectRemoved(session.projectPath) {
                                 Divider()
                                 Button("显示项目", systemImage: "folder") {
                                     store.restoreProject(session.projectPath, selecting: session)
                                 }
                             }
-                            Divider()
-                            Button(role: .destructive) {
-                                store.requestSessionDeletion(session)
-                            } label: {
-                                Label("删除会话…", systemImage: "trash")
+                            if store.selectedAgentCapabilities.contains(.delete) {
+                                Divider()
+                                Button(role: .destructive) {
+                                    store.requestSessionDeletion(session)
+                                } label: {
+                                    Label("删除会话…", systemImage: "trash")
+                                }
+                                .disabled(!store.canDeleteSession)
                             }
-                            .disabled(!store.canDeleteSession)
                         }
                     }
                 }
@@ -194,11 +208,30 @@ struct SessionListView: View {
     }
 
     private var showsNewSessionAction: Bool {
-        store.selectedProject != nil && !showingArchived && store.search.isEmpty
+        store.selectedAgentCapabilities.contains(.createSession)
+            && store.selectedProject != nil && !showingArchived && store.search.isEmpty
     }
 
     private var canShowBatchSelection: Bool {
-        store.selectedProject != nil || store.scope == .archived
+        (store.selectedProject != nil || store.scope == .archived)
+            && store.selectedAgentCapabilities.contains(.delete)
+    }
+
+    private var emptyProjectDescription: String {
+        if store.selectedAgent == .codex {
+            return L10n.string("此项目还没有会话，点按“新建会话”在终端开始使用 Codex。")
+        }
+        return L10n.string(
+            "此项目还没有会话，请在终端使用 %@，然后刷新会话列表。",
+            AgentSwitcher.title(for: store.selectedAgent))
+    }
+
+    private var emptyAgentDescription: String {
+        if store.selectedAgent == .codex {
+            return L10n.string("在终端的项目目录使用 Codex 后，点按刷新读取会话。")
+        }
+        return L10n.string("在终端的项目目录使用 Codex 后，点按刷新读取会话。")
+            .replacingOccurrences(of: "Codex", with: AgentSwitcher.title(for: store.selectedAgent))
     }
 
     private var batchSelectionHelp: String {

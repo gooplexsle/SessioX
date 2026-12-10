@@ -333,3 +333,11 @@
 "选择 codex 可执行文件" = "Choose codex Executable";
 "无法读取会话信息：%@" = "Could not read session details: %@";
 "“%@”将从项目侧栏移除，项目收藏会清除，会话收藏会保留。会话仍可在全部会话和已归档中查看，也可从会话菜单重新显示项目。不会删除项目文件夹或 Codex 会话历史。" = "“%@” will be removed from the project sidebar. Its project favorite will be cleared, but session favorites will be kept. Sessions remain available under All Sessions and Archived, and you can show the project again from a session menu. The project folder and Codex session history will not be deleted.";
+
+"继续 Claude 会话" = "Resume Claude Session";
+"刷新本地会话" = "Refresh Local Sessions";
+"未检测到本地 Claude Code 会话。请先使用 Claude Code 创建会话，然后刷新。" = "No local Claude Code sessions found. Start a session in Claude Code, then refresh.";
+"正在读取 Claude Code 本地会话…" = "Loading local Claude Code sessions…";
+"Agent" = "Agent";
+"Claude Code" = "Claude Code";
+"Claude Code 会话为只读；SessioX 暂不支持删除源记录。" = "Claude Code sessions are read-only. SessioX does not currently support deleting source records.";

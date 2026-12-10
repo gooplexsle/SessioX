@@ -2,8 +2,15 @@ import CodexSessionsCore
 import Foundation
 
 struct TranscriptCacheKey: Hashable, Sendable {
+    let agentID: AgentID
     let sessionID: String
     let includeTools: Bool
+
+    init(agentID: AgentID = .codex, sessionID: String, includeTools: Bool) {
+        self.agentID = agentID
+        self.sessionID = sessionID
+        self.includeTools = includeTools
+    }
 }
 
 struct CachedTranscript: Sendable {
