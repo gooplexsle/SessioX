@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.0.4 — build 4
+
+### Released
+
+- Publish the cumulative 0.0.2 and 0.0.3 improvements as a stable release, including language settings, multi-agent session management, faster agent switching, and manual update checks.
+- Include the existing OpenCode missing-project handling: dim unavailable project directories, permanently delete their associated sessions from the sidebar, or only hide the project while preserving its session data.
+
+### Fixed
+
+- Correct the executable path used by CI to match the SessioX application bundle.
+
 ## 0.0.3 — build 3
 
 ### Added
