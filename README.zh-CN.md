@@ -8,7 +8,7 @@ macOS 原生 Codex 会话管理工具，按项目文件夹整理历史，并可�
 
 ![CI](https://github.com/gooplexsle/SessioX/actions/workflows/ci.yml/badge.svg) ![最新版本](https://img.shields.io/github/v/release/gooplexsle/SessioX) ![GitHub 下载量](https://img.shields.io/github/downloads/gooplexsle/SessioX/total) ![GitHub Stars](https://img.shields.io/github/stars/gooplexsle/SessioX?style=social) ![macOS](https://img.shields.io/badge/macOS-14%2B-000000?logo=apple&logoColor=white) ![Swift](https://img.shields.io/badge/Swift-6.0-orange?logo=swift&logoColor=white) ![许可证](https://img.shields.io/badge/license-MIT-green)
 
-版本 **0.0.1（构建 1）**。可在设置中选择“跟随系统”、English 或简体中文，切换后立即生效。“跟随系统”使用 macOS 的首选语言；如果首选语言不在支持范围内，则回退为简体中文。Codex 会话正文、项目路径以及底层系统或 Codex 错误信息保留其原始语言。[发行版](https://github.com/gooplexsle/SessioX/releases/latest) · [CI 工作流](.github/workflows/ci.yml) · [打包工作流](.github/workflows/build-packages.yml)
+版本 **0.0.2（构建 2）**。可在设置中选择“跟随系统”、English 或简体中文，切换后立即生效。“跟随系统”使用 macOS 的首选语言；如果首选语言不在支持范围内，则回退为简体中文。会话正文、项目路径以及底层系统或 agent 错误信息保留其原始语言。[发行版](https://github.com/gooplexsle/SessioX/releases/latest) · [CI 工作流](.github/workflows/ci.yml) · [打包工作流](.github/workflows/build-packages.yml)
 
 ## 功能
 

@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.0.2 — build 2
+
+### Added
+
+- Select the app language in Settings, or follow the macOS system language.
+- Switch between Codex, Claude Code, and OpenCode sessions, with agent-specific project favorites and a visible agent indicator in the session list.
+- Manage local Claude Code sessions and OpenCode session history.
+
+### Improved
+
+- Cache agent session snapshots and Claude session summaries to make agent switching faster.
+- Preserve Codex session lists across agent switches and ignore empty soft refreshes that could otherwise clear existing sessions.
+- Correct Codex session counts after switching agents.
+
 ## 0.0.1 — build 1
 
 ### Added
