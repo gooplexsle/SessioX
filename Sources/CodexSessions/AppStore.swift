@@ -312,6 +312,7 @@ final class AppStore: ObservableObject {
             !isRefreshingAfterDeletion
         else { return }
 
+        let searchWasNonempty = !search.isEmpty
         if let activeSessionSnapshotKey {
             cacheActiveSessionSnapshot(for: activeSessionSnapshotKey)
         }
@@ -353,16 +354,28 @@ final class AppStore: ObservableObject {
             Task { await previousClient?.disconnect() }
         }
         navigation = .scope(.all)
+        search = ""
         preferences.selectedProject = nil
         preferences.scope = SessionScope.all.rawValue
         preferences.selectedAgent = agent
         selectedAgent = agent
-        restoreSessionSnapshot(for: sessionSnapshotCacheKey(agent: agent, showSubagents: preferences.showSubagents))
+        let snapshotKey = sessionSnapshotCacheKey(agent: agent, showSubagents: preferences.showSubagents)
+        let cachedSnapshot = sessionSnapshotCache[snapshotKey]
+        let cacheWasFresh = cachedSnapshot?.isFresh(at: Date(), ttl: Self.sessionSnapshotCacheTTL) ?? false
+        restoreSessionSnapshot(for: snapshotKey)
         selectedSessionID = preferences.selectedSessionID(for: agent)
         if activeSessionSnapshotKey != nil {
             reconcileSelection()
             preferences.setSelectedSessionID(selectedSessionID, for: agent)
         }
+        diagnosticLog?.record(
+            "session.cache.restore",
+            fields: [
+                "agent_id": agent.rawValue,
+                "restored_count": String(sessions.filter { $0.agentID == agent }.count),
+                "cache_fresh": String(cacheWasFresh),
+                "search_was_nonempty": String(searchWasNonempty),
+            ])
         if !selectedAgentCapabilities.contains(.toolMessages) { includeTools = false }
         savePreferences()
         refreshRevision += 1
@@ -401,6 +414,7 @@ final class AppStore: ObservableObject {
             }
         }
         var sourceConnection: UUID?
+        var codexReturnedNoSessions = false
         do {
             if isDemo {
                 let demoSessions = agent == .codex ? DemoData.sessions : []
@@ -438,6 +452,7 @@ final class AppStore: ObservableObject {
                     let codexSnapshot = SessionSnapshot(
                         sessions: snapshot.sessions.filter { $0.agentID == .codex },
                         warnings: snapshot.warnings, source: snapshot.source)
+                    codexReturnedNoSessions = codexSnapshot.sessions.isEmpty
                     sessions = mergedSessions(from: codexSnapshot, since: eventRevision)
                     rememberProjects(from: sessions)
                 } else {
@@ -452,7 +467,8 @@ final class AppStore: ObservableObject {
             transcriptCache.removeAll()
             refreshRevision += 1
             recordSessionDiagnostics(reason: "launch_or_manual")
-            cacheActiveSessionSnapshot(for: snapshotKey, requiresRefresh: false, refreshedAt: lastRefreshed)
+            cacheActiveSessionSnapshot(
+                for: snapshotKey, requiresRefresh: codexReturnedNoSessions, refreshedAt: lastRefreshed)
         } catch is CancellationError {
             diagnosticLog?.record("session.refresh.cancelled", fields: ["reason": "launch_or_manual"])
         } catch {
@@ -533,7 +549,7 @@ final class AppStore: ObservableObject {
             sessions: sessions, favorites: preferences.favoriteProjects, showSubagents: preferences.showSubagents,
             knownProjects: preferences.knownProjects)
         diagnostics.recordSessions(
-            reason: reason, sessions: sessions, projects: allProjects,
+            reason: reason, agentID: selectedAgent, sessions: sessions, projects: allProjects,
             hiddenProjectPaths: Set(allProjects.filter { isProjectRemoved($0.path) }.map(\.path)),
             visibleSessionCount: visibleSessions.count)
     }

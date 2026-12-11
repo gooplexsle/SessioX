@@ -38,16 +38,22 @@ final class AgentSessionSnapshotCacheTests: XCTestCase {
         let codexRefreshedAt = try XCTUnwrap(store.lastRefreshed)
         let initialCodexLoadCount = await codexClient.activeLoadCount()
 
+        store.search = "cached-codex"
         store.selectAgent(.claudeCode)
+        XCTAssertEqual(store.search, "", "Changing agents should clear the previous agent's search filter")
         await waitForSessions(store, agent: .claudeCode, sessionIDs: ["cached-claude-one", "cached-claude-two"])
+        XCTAssertEqual(store.visibleSessions.count, 2)
         let claudeRefreshedAt = try XCTUnwrap(store.lastRefreshed)
         var claudeLoadCount = await claudeProvider.loadCount()
         var codexLoadCount = await codexClient.activeLoadCount()
         XCTAssertEqual(claudeLoadCount, 1)
         XCTAssertEqual(codexLoadCount, initialCodexLoadCount)
 
+        store.search = "cached-claude"
         store.selectAgent(.codex)
+        XCTAssertEqual(store.search, "", "Switching back should clear the Claude Code search filter")
         XCTAssertEqual(store.sessions.map(\.id), codexIDs, "Switching to a cached agent should restore immediately")
+        XCTAssertEqual(store.visibleSessions.map(\.id), codexIDs)
         XCTAssertEqual(store.lastRefreshed, codexRefreshedAt)
         assertCodexProjectCounts(store, firstProjectPath: firstProjectPath, secondProjectPath: secondProjectPath)
 
@@ -99,6 +105,53 @@ final class AgentSessionSnapshotCacheTests: XCTestCase {
         await allowScheduledAgentRefreshesToSettle()
         codexLoadCount = await codexClient.activeLoadCount()
         XCTAssertEqual(codexLoadCount, initialCodexLoadCount + 1, "Restoring the fresh Codex cache should not reload")
+        await store.shutdown()
+    }
+
+    @MainActor
+    func testEmptyCodexRefreshDoesNotBecomeAFreshCacheHit() async throws {
+        let fixture = try SnapshotCacheFixture()
+        defer { fixture.remove() }
+
+        let projectPath = ProjectPath.canonical(fixture.directory.path)
+        let codexClient = SnapshotCacheCodexClient(
+            threads: [codexThread("initial-codex-session", cwd: projectPath)],
+            subsequentActiveResponses: [[]])
+        let claudeProvider = SnapshotCacheClaudeProvider(
+            sessions: [claudeSession("cached-claude-session", directory: fixture.directory)])
+        let registry = try AgentProviderRegistry(providers: [claudeProvider])
+        let store = AppStore(
+            repository: SessionRepository(client: codexClient), preferencesURL: fixture.preferencesURL,
+            demo: false, agentProviderRegistry: registry)
+
+        await store.refresh()
+        XCTAssertEqual(store.sessions.map(\.id), ["initial-codex-session"])
+        let initialLoadCount = await codexClient.activeLoadCount()
+        XCTAssertEqual(initialLoadCount, 1)
+
+        await store.refresh()
+        XCTAssertTrue(store.sessions.isEmpty, "The successful empty response should be displayed")
+        let refreshedAt = try XCTUnwrap(store.lastRefreshed)
+        let emptyRefreshLoadCount = await codexClient.activeLoadCount()
+        XCTAssertEqual(emptyRefreshLoadCount, 2)
+
+        store.selectAgent(.claudeCode)
+        await waitForSessions(store, agent: .claudeCode, sessionIDs: ["cached-claude-session"])
+        store.selectAgent(.codex)
+
+        for _ in 0..<200 {
+            let loadCount = await codexClient.activeLoadCount()
+            if loadCount >= 3, !store.isLoading, store.lastRefreshed.map({ $0 > refreshedAt }) == true {
+                break
+            }
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+
+        let reloadCount = await codexClient.activeLoadCount()
+        XCTAssertEqual(reloadCount, 3, "An empty Codex snapshot must trigger a new request after switching back")
+        XCTAssertFalse(store.isLoading)
+        XCTAssertTrue(store.sessions.isEmpty, "The subsequent empty response remains the displayed result")
+        XCTAssertGreaterThan(try XCTUnwrap(store.lastRefreshed), refreshedAt)
         await store.shutdown()
     }
 
@@ -164,18 +217,22 @@ private struct SnapshotCacheFixture {
 }
 
 private actor SnapshotCacheCodexClient: AppServerRequesting {
-    private let threads: [JSONValue]
+    private let activeResponses: [[JSONValue]]
     private var activeLoads = 0
 
-    init(threads: [JSONValue]) { self.threads = threads }
+    init(threads: [JSONValue], subsequentActiveResponses: [[JSONValue]] = []) {
+        activeResponses = [threads] + subsequentActiveResponses
+    }
 
     func request(method: String, params: JSONValue) async throws -> JSONValue {
         guard method == "thread/list" else {
             throw AppServerFailure(message: "Unexpected method: \(method)")
         }
         let archived = params["archived"] == .bool(true)
-        if !archived { activeLoads += 1 }
-        return .object(["data": .array(archived ? [] : threads), "nextCursor": .null])
+        if archived { return .object(["data": .array([]), "nextCursor": .null]) }
+        let index = min(activeLoads, activeResponses.count - 1)
+        activeLoads += 1
+        return .object(["data": .array(activeResponses[index]), "nextCursor": .null])
     }
 
     func activeLoadCount() -> Int { activeLoads }

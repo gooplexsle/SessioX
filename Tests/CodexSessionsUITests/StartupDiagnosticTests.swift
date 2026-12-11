@@ -27,6 +27,7 @@ final class StartupDiagnosticTests: XCTestCase {
         XCTAssertEqual(api.fields["active_count"], "1")
         XCTAssertEqual(api.fields["archived_count"], "1")
         let refreshed = try XCTUnwrap(entries.first { $0.event == "session.refresh.success" })
+        XCTAssertEqual(refreshed.fields["agent_id"], AgentID.codex.rawValue)
         XCTAssertEqual(refreshed.fields["visible_project_count"], "0")
         XCTAssertEqual(refreshed.fields["hidden_project_count"], "1")
         let summary = try XCTUnwrap(entries.first { $0.event == "session.project_summary" })

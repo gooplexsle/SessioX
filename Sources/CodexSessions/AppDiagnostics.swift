@@ -88,7 +88,8 @@ final class AppDiagnostics {
     }
 
     func recordSessions(
-        reason: String, sessions: [SessionRecord], projects: [ProjectRecord], hiddenProjectPaths: Set<String>,
+        reason: String, agentID: AgentID, sessions: [SessionRecord], projects: [ProjectRecord],
+        hiddenProjectPaths: Set<String>,
         visibleSessionCount: Int
     ) {
         guard let log else { return }
@@ -96,6 +97,7 @@ final class AppDiagnostics {
             "session.refresh.success",
             fields: [
                 "reason": reason,
+                "agent_id": agentID.rawValue,
                 "count": String(sessions.count),
                 "project_count": String(projects.count),
                 "visible_project_count": String(projects.count - hiddenProjectPaths.count),
