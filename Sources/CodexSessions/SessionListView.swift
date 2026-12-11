@@ -16,7 +16,27 @@ struct SessionListView: View {
         VStack(spacing: 0) {
             VStack(alignment: .leading, spacing: 14) {
                 HStack(alignment: .firstTextBaseline) {
-                    Text(store.pageTitle).font(.system(size: 21, weight: .bold)).lineLimit(1)
+                    Text(store.pageTitle)
+                        .font(.system(size: 21, weight: .bold))
+                        .lineLimit(1)
+                        .layoutPriority(1)
+                    Label(
+                        AgentSwitcher.title(for: store.selectedAgent),
+                        systemImage: AgentSwitcher.symbol(for: store.selectedAgent)
+                    )
+                    .font(.system(size: 10, weight: .medium))
+                    .imageScale(.small)
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 3)
+                    .background(Color(nsColor: .controlBackgroundColor), in: Capsule())
+                    .overlay(
+                        Capsule().strokeBorder(Color(nsColor: .separatorColor).opacity(0.5))
+                    )
+                    .fixedSize()
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel(AgentSwitcher.title(for: store.selectedAgent))
+                    .accessibilityIdentifier("session-list-current-agent")
                     Spacer(minLength: 4)
                     Text("\(visibleSessions.count)").font(.callout).monospacedDigit().foregroundStyle(.secondary)
                 }

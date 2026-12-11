@@ -12,7 +12,7 @@ struct AgentSwitcher: View {
             }
         } label: {
             if showsCurrentAgent {
-                Label(Self.title(for: store.selectedAgent), systemImage: symbol(for: store.selectedAgent))
+                Label(Self.title(for: store.selectedAgent), systemImage: Self.symbol(for: store.selectedAgent))
             } else {
                 Text(L10n.string("Agent"))
             }
@@ -38,7 +38,7 @@ struct AgentSwitcher: View {
         }
     }
 
-    private func symbol(for agent: AgentID) -> String {
+    static func symbol(for agent: AgentID) -> String {
         switch agent {
         case .codex: "terminal"
         case .claudeCode: "sparkle"

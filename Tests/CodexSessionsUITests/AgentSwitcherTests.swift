@@ -1,4 +1,7 @@
+import AppKit
 import CodexSessionsCore
+import SwiftUI
+import Vision
 import XCTest
 
 @testable import CodexSessions
@@ -14,8 +17,78 @@ final class AgentSwitcherTests: XCTestCase {
         XCTAssertEqual(selectedAgent, .claudeCode)
     }
 
-    func testAgentNamesAreLocalizedForPickerOptions() {
-        XCTAssertEqual(AgentSwitcher.title(for: .codex), L10n.string("Codex"))
-        XCTAssertEqual(AgentSwitcher.title(for: .claudeCode), L10n.string("Claude Code"))
+    func testAgentIdentityNamesAndSymbolsAreDistinct() {
+        let codexTitle = AgentSwitcher.title(for: .codex)
+        let claudeTitle = AgentSwitcher.title(for: .claudeCode)
+        let codexSymbol = AgentSwitcher.symbol(for: .codex)
+        let claudeSymbol = AgentSwitcher.symbol(for: .claudeCode)
+
+        XCTAssertEqual(codexTitle, L10n.string("Codex"))
+        XCTAssertEqual(claudeTitle, L10n.string("Claude Code"))
+        XCTAssertEqual(codexSymbol, "terminal")
+        XCTAssertEqual(claudeSymbol, "sparkle")
+        XCTAssertNotEqual(codexTitle, claudeTitle)
+        XCTAssertNotEqual(codexSymbol, claudeSymbol)
+    }
+
+    @MainActor
+    func testSessionListRendersCurrentAgentIdentity() throws {
+        for agent in [AgentID.codex, .claudeCode] {
+            let fixture = try MutationFixture()
+            defer { fixture.remove() }
+
+            var preferences = AppPreferences()
+            preferences.selectedAgent = agent
+            try PreferencesFile(url: fixture.preferencesURL).save(preferences)
+
+            let provider = SessionListIdentityTestProvider()
+            let registry = try AgentProviderRegistry(providers: [provider])
+            let store = AppStore(
+                preferencesURL: fixture.preferencesURL, demo: false, agentProviderRegistry: registry)
+            let host = NSHostingView(
+                rootView: SessionListView(store: store).frame(width: 720, height: 520))
+            let window = NSWindow(
+                contentRect: NSRect(x: 0, y: 0, width: 720, height: 520),
+                styleMask: [.titled, .closable], backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            window.contentView = host
+            window.makeKeyAndOrderFront(nil)
+            defer { window.close() }
+
+            host.layoutSubtreeIfNeeded()
+            window.displayIfNeeded()
+            let bitmap = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+            host.cacheDisplay(in: host.bounds, to: bitmap)
+            let request = VNRecognizeTextRequest()
+            request.recognitionLevel = .accurate
+            request.recognitionLanguages = ["en-US"]
+            try VNImageRequestHandler(cgImage: try XCTUnwrap(bitmap.cgImage)).perform([request])
+            let renderedText = (request.results ?? []).compactMap { $0.topCandidates(1).first?.string }
+            XCTAssertTrue(
+                renderedText.contains { $0.localizedCaseInsensitiveContains(AgentSwitcher.title(for: agent)) },
+                "Expected the visible session-list header to render \(AgentSwitcher.title(for: agent)); got \(renderedText)"
+            )
+        }
+    }
+}
+
+private actor SessionListIdentityTestProvider: AgentSessionProvider {
+    nonisolated let descriptor = AgentDescriptor(
+        id: .claudeCode, displayName: "Claude Code", symbol: "sparkle",
+        capabilities: [.readSessions, .viewTranscript, .resume, .archive, .delete])
+
+    func loadSessions(showSubagents: Bool) async throws -> SessionSnapshot {
+        _ = showSubagents
+        return SessionSnapshot(sessions: [], source: "identity-test")
+    }
+
+    func loadTranscript(for session: SessionRecord, includeTools: Bool, limit: Int) async throws -> Transcript {
+        _ = (session, includeTools, limit)
+        return Transcript(messages: [])
+    }
+
+    nonisolated func resumeCommand(for session: SessionRecord) -> AgentResumeCommand? {
+        _ = session
+        return nil
     }
 }
