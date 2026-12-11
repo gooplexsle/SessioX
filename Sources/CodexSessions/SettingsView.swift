@@ -9,6 +9,11 @@ struct SettingsView: View {
     @State private var showSubagents = false
     @State private var terminal: TerminalApplication = .ghostty
     @State private var isSaving = false
+    @State private var isCheckingForUpdates = false
+    @State private var updateCheckStatus: String?
+    @State private var latestReleaseURL: URL?
+
+    private let releaseChecker = GitHubLatestReleaseChecker()
 
     var body: some View {
         VStack(spacing: 0) {
@@ -105,6 +110,40 @@ struct SettingsView: View {
                 } header: {
                     Text("数据与能力范围")
                 }
+
+                Section {
+                    Button {
+                        Task { await checkForUpdates() }
+                    } label: {
+                        if isCheckingForUpdates {
+                            Label("正在检查…", systemImage: "arrow.triangle.2.circlepath")
+                        } else {
+                            Label("检查更新…", systemImage: "arrow.clockwise")
+                        }
+                    }
+                    .disabled(isCheckingForUpdates)
+                    .accessibilityIdentifier("check-for-updates")
+
+                    if let updateCheckStatus {
+                        Text(updateCheckStatus)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .textSelection(.enabled)
+                            .accessibilityIdentifier("update-check-status")
+                    }
+
+                    if let latestReleaseURL {
+                        Link(destination: latestReleaseURL) {
+                            Label("打开 GitHub Release", systemImage: "arrow.up.right.square")
+                        }
+                        .accessibilityIdentifier("open-github-release")
+                    }
+
+                    Text("检查公开 GitHub Release，不会自动下载或安装。")
+                        .font(.caption).foregroundStyle(.secondary)
+                } header: {
+                    Text("软件更新")
+                }
             }
             .formStyle(.grouped)
             Divider()
@@ -142,6 +181,53 @@ struct SettingsView: View {
 
     private var applicationVersion: String {
         Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? L10n.string("开发版")
+    }
+
+    @MainActor
+    private func checkForUpdates() async {
+        guard !isCheckingForUpdates else { return }
+        isCheckingForUpdates = true
+        updateCheckStatus = L10n.string("正在查询 GitHub 最新版本…")
+        latestReleaseURL = nil
+        defer { isCheckingForUpdates = false }
+
+        do {
+            let result = try await releaseChecker.check(currentVersion: applicationVersion)
+            switch result {
+            case let .updateAvailable(release):
+                updateCheckStatus = L10n.string(
+                    "发现新版本 %@（当前版本 %@）。", release.version, applicationVersion)
+                latestReleaseURL = release.releaseURL
+            case let .noUpdate(currentVersion, latestReleaseVersion):
+                updateCheckStatus = L10n.string(
+                    "当前版本 %@，GitHub 最新正式版为 %@；没有可用更新。",
+                    currentVersion, latestReleaseVersion)
+            case .noRelease:
+                updateCheckStatus = L10n.string("GitHub 上还没有可用的正式版。")
+            case let .prereleaseIgnored(version):
+                updateCheckStatus = L10n.string(
+                    "忽略预发布版本 %@；此检查只提供正式版。", version)
+            }
+        } catch is CancellationError {
+            updateCheckStatus = nil
+        } catch let failure as GitHubReleaseCheckFailure {
+            switch failure {
+            case .timedOut:
+                updateCheckStatus = L10n.string("检查更新超时，请稍后重试。")
+            case .rateLimited:
+                updateCheckStatus = L10n.string("GitHub API 请求过于频繁，请稍后重试。")
+            case let .httpStatus(status):
+                updateCheckStatus = L10n.string("GitHub 返回错误（HTTP %ld）。", status)
+            case .networkFailure:
+                updateCheckStatus = L10n.string("无法连接 GitHub，请检查网络后重试。")
+            case .invalidResponse:
+                updateCheckStatus = L10n.string("无法读取 GitHub Release 信息。")
+            case .unsupportedVersion:
+                updateCheckStatus = L10n.string("当前版本号格式无法比较。")
+            }
+        } catch {
+            updateCheckStatus = L10n.string("检查更新失败，请稍后重试。")
+        }
     }
 
     private func chooseDirectory() {

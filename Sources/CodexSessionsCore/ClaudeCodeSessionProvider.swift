@@ -1,7 +1,7 @@
 import Foundation
 
 /// Reads Claude Code's local JSONL transcripts and stores SessioX-only archive state.
-public actor ClaudeCodeSessionProvider: AgentSessionProvider {
+public actor ClaudeCodeSessionProvider: ForceDeletingAgentSessionProvider {
     public let configDirectory: URL
     public let archiveMetadataURL: URL
     private let trashItem: @Sendable (URL) throws -> Void
@@ -233,13 +233,25 @@ public actor ClaudeCodeSessionProvider: AgentSessionProvider {
     }
 
     public func deleteSession(_ session: SessionRecord) async throws {
+        try await deleteSession(session, includingUnknownSidecarContents: false)
+    }
+
+    public func forceDeleteSession(_ session: SessionRecord) async throws {
+        try await deleteSession(session, includingUnknownSidecarContents: true)
+    }
+
+    private func deleteSession(_ session: SessionRecord, includingUnknownSidecarContents: Bool) async throws {
+        try Task.checkCancellation()
         let transcriptURL: URL
         let sidecarDirectory: URL?
         var metadata: ArchiveMetadata
 
         do {
             transcriptURL = try validatedTranscriptURL(for: session)
-            sidecarDirectory = try validatedSidecarDirectory(for: transcriptURL, sessionID: session.id)
+            sidecarDirectory = try validatedSidecarDirectory(
+                for: transcriptURL,
+                sessionID: session.id,
+                includingUnknownContents: includingUnknownSidecarContents)
 
             let assets = (sidecarDirectory.map { [$0] } ?? []) + [transcriptURL]
             for asset in assets {
@@ -252,6 +264,8 @@ public actor ClaudeCodeSessionProvider: AgentSessionProvider {
             metadata = try readArchiveMetadata()
         } catch let failure as AgentSessionFailure {
             throw failure
+        } catch let failure as DeletionError {
+            throw failure
         } catch {
             throw AgentSessionFailure(
                 message: "Claude Code 删除预检失败，未执行任何删除：\(error.localizedDescription)")
@@ -259,6 +273,7 @@ public actor ClaudeCodeSessionProvider: AgentSessionProvider {
 
         metadata.archivedSessions.remove(
             ArchiveIdentity(sessionID: session.id, projectPath: session.projectPath))
+        try Task.checkCancellation()
 
         // Recycle only the exact assets that were all inspected before the first mutation.
         let assets = (sidecarDirectory.map { [$0] } ?? []) + [transcriptURL]
@@ -320,6 +335,17 @@ public actor ClaudeCodeSessionProvider: AgentSessionProvider {
         var errorDescription: String? { message }
     }
 
+    public enum DeletionError: LocalizedError, Equatable, Sendable {
+        case unknownSidecarContents
+
+        public var errorDescription: String? {
+            switch self {
+            case .unknownSidecarContents:
+                return "Claude Code 会话侧链目录包含未识别的数据，需要单独确认后才能一并移入废纸篓。"
+            }
+        }
+    }
+
     private func readArchiveMetadata() throws -> ArchiveMetadata {
         guard FileManager.default.fileExists(atPath: archiveMetadataURL.path) else { return .empty }
         do {
@@ -355,6 +381,7 @@ public actor ClaudeCodeSessionProvider: AgentSessionProvider {
         guard Self.isSafeSessionID(session.id) else {
             throw AgentSessionFailure(message: "Claude Code 会话 ID 格式无效。")
         }
+        try Self.validateDirectory(configDirectory.appendingPathComponent("projects", isDirectory: true))
         let matchingTranscripts = Self.transcriptURLs(for: session, in: configDirectory)
         guard matchingTranscripts.count == 1, let transcriptURL = matchingTranscripts.first else {
             if matchingTranscripts.count > 1 {
@@ -371,11 +398,26 @@ public actor ClaudeCodeSessionProvider: AgentSessionProvider {
         return transcriptURL
     }
 
-    private func validatedSidecarDirectory(for transcriptURL: URL, sessionID: String) throws -> URL? {
+    private func validatedSidecarDirectory(
+        for transcriptURL: URL,
+        sessionID: String,
+        includingUnknownContents: Bool = false
+    ) throws -> URL? {
         let bucketURL = transcriptURL.deletingLastPathComponent()
         let sessionDirectory = bucketURL.appendingPathComponent(sessionID, isDirectory: true)
         guard FileManager.default.fileExists(atPath: sessionDirectory.path) else { return nil }
         try Self.validateDirectory(sessionDirectory)
+
+        guard sessionDirectory.deletingLastPathComponent().standardizedFileURL == bucketURL.standardizedFileURL,
+            sessionDirectory.lastPathComponent == sessionID
+        else {
+            throw AgentSessionFailure(message: "Claude Code 会话侧链目录不在所选会话目录中，未执行操作。")
+        }
+
+        if includingUnknownContents {
+            try Self.validateTrashableDirectoryTree(at: sessionDirectory, root: sessionDirectory)
+            return sessionDirectory
+        }
 
         let sessionContents: [URL]
         do {
@@ -386,7 +428,8 @@ public actor ClaudeCodeSessionProvider: AgentSessionProvider {
         }
         if sessionContents.isEmpty { return nil }
         guard sessionContents.count == 1, sessionContents[0].lastPathComponent == "subagents" else {
-            throw AgentSessionFailure(message: "Claude Code 会话侧链目录包含未知内容，未执行删除。")
+            try Self.validateTrashableDirectoryTree(at: sessionDirectory, root: sessionDirectory)
+            throw DeletionError.unknownSidecarContents
         }
 
         let subagentsDirectory = sessionDirectory.appendingPathComponent("subagents", isDirectory: true)
@@ -398,20 +441,66 @@ public actor ClaudeCodeSessionProvider: AgentSessionProvider {
                 options: [])
             for sidecar in sidecars {
                 let values = try sidecar.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
+                guard values.isSymbolicLink != true else {
+                    throw AgentSessionFailure(message: "Claude Code 子代理目录包含符号链接，未执行操作。")
+                }
                 guard sidecar.lastPathComponent.hasPrefix("agent-"),
                     sidecar.lastPathComponent.count > "agent-".count + ".jsonl".count,
                     sidecar.pathExtension == "jsonl",
-                    values.isRegularFile == true,
-                    values.isSymbolicLink != true
+                    values.isRegularFile == true
                 else {
-                    throw AgentSessionFailure(message: "Claude Code 子代理目录包含无法确认的内容，未执行删除。")
+                    try Self.validateTrashableDirectoryTree(at: sessionDirectory, root: sessionDirectory)
+                    throw DeletionError.unknownSidecarContents
                 }
             }
             return sessionDirectory
         } catch let failure as AgentSessionFailure {
             throw failure
+        } catch let failure as DeletionError {
+            throw failure
         } catch {
             throw AgentSessionFailure(message: "无法检查 Claude Code 子代理记录：\(error.localizedDescription)")
+        }
+    }
+
+    private static func validateTrashableDirectoryTree(at directory: URL, root: URL) throws {
+        try validateTrashableItemType(directory)
+        let rootPath = root.standardizedFileURL.path
+        let entries: [URL]
+        do {
+            entries = try FileManager.default.contentsOfDirectory(
+                at: directory,
+                includingPropertiesForKeys: [.isDirectoryKey, .isRegularFileKey, .isSymbolicLinkKey],
+                options: [])
+        } catch {
+            throw AgentSessionFailure(message: "无法检查 Claude Code 会话侧链目录：\(error.localizedDescription)")
+        }
+
+        for entry in entries {
+            let standardizedEntry = entry.standardizedFileURL
+            guard standardizedEntry.deletingLastPathComponent() == directory.standardizedFileURL,
+                standardizedEntry.path.hasPrefix(rootPath + "/")
+            else {
+                throw AgentSessionFailure(message: "Claude Code 会话侧链目录包含越界路径，未执行操作。")
+            }
+            let values = try entry.resourceValues(forKeys: [.isDirectoryKey, .isRegularFileKey, .isSymbolicLinkKey])
+            guard values.isSymbolicLink != true else {
+                throw AgentSessionFailure(message: "Claude Code 会话侧链目录包含符号链接，未执行操作。")
+            }
+            if values.isDirectory == true {
+                try validateTrashableDirectoryTree(at: entry, root: root)
+            } else if values.isRegularFile != true {
+                throw AgentSessionFailure(message: "Claude Code 会话侧链目录包含无法安全移入废纸篓的内容，未执行操作。")
+            }
+        }
+    }
+
+    private static func validateTrashableItemType(_ url: URL) throws {
+        let values = try url.resourceValues(forKeys: [.isDirectoryKey, .isRegularFileKey, .isSymbolicLinkKey])
+        guard values.isSymbolicLink != true,
+            values.isDirectory == true || values.isRegularFile == true
+        else {
+            throw AgentSessionFailure(message: "Claude Code 会话侧链目录包含无法安全移入废纸篓的内容，未执行操作。")
         }
     }
 

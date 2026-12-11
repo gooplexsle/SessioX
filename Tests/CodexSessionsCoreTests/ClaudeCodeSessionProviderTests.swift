@@ -436,6 +436,144 @@ final class ClaudeCodeSessionProviderTests: XCTestCase {
         XCTAssertTrue(try FileManager.default.contentsOfDirectory(atPath: fixture.trashDirectory.path).isEmpty)
     }
 
+    func testForceDeleteTrashesUnknownNestedSidecarsAndOnlyTheSelectedSession() async throws {
+        let fixture = try ClaudeFixture()
+        defer { fixture.remove() }
+        let projectDirectory = try fixture.createProjectDirectory()
+        let sessionID = UUID().uuidString.lowercased()
+        let otherID = UUID().uuidString.lowercased()
+        try fixture.writeTranscript(sessionID: sessionID, in: projectDirectory, lines: transcriptLines())
+        try fixture.writeTranscript(sessionID: otherID, in: projectDirectory, lines: transcriptLines())
+        let sidecarDirectory = projectDirectory.appendingPathComponent(sessionID, isDirectory: true)
+        let toolResults = sidecarDirectory.appendingPathComponent("tool-results/nested", isDirectory: true)
+        let subagents = sidecarDirectory.appendingPathComponent("subagents", isDirectory: true)
+        try FileManager.default.createDirectory(at: toolResults, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: subagents, withIntermediateDirectories: true)
+        try Data("unknown tool result".utf8).write(to: toolResults.appendingPathComponent("image.png"))
+        try Data("unknown agent metadata".utf8).write(to: subagents.appendingPathComponent("agent-meta.json"))
+        try Data("memory".utf8).write(to: sidecarDirectory.appendingPathComponent("MEMORY.md"))
+        let provider = fixture.provider()
+        let selected = fixture.session(sessionID: sessionID)
+        try await provider.archiveSession(selected)
+
+        do {
+            try await provider.deleteSession(selected)
+            XCTFail("Unknown sidecars require a separate confirmation")
+        } catch {
+            XCTAssertEqual(error as? ClaudeCodeSessionProvider.DeletionError, .unknownSidecarContents)
+        }
+        XCTAssertTrue(try FileManager.default.contentsOfDirectory(atPath: fixture.trashDirectory.path).isEmpty)
+
+        try await provider.forceDeleteSession(selected)
+
+        XCTAssertFalse(FileManager.default.fileExists(atPath: fixture.transcriptURL(sessionID: sessionID).path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: sidecarDirectory.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: fixture.transcriptURL(sessionID: otherID).path))
+        let trashedSidecar = fixture.trashDirectory.appendingPathComponent(sessionID, isDirectory: true)
+        XCTAssertEqual(
+            try Data(contentsOf: trashedSidecar.appendingPathComponent("tool-results/nested/image.png")),
+            Data("unknown tool result".utf8))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: trashedSidecar.appendingPathComponent("MEMORY.md").path))
+        try fixture.writeTranscript(sessionID: sessionID, in: projectDirectory, lines: transcriptLines())
+        let restored = try await provider.loadSessions()
+        XCTAssertEqual(restored.sessions.first { $0.id == sessionID }?.isArchived, false)
+    }
+
+    func testForceDeleteRejectsMismatchedIdentityAndEscapingSessionID() async throws {
+        let fixture = try ClaudeFixture()
+        defer { fixture.remove() }
+        let projectDirectory = try fixture.createProjectDirectory()
+        let sessionID = UUID().uuidString.lowercased()
+        try fixture.writeTranscript(sessionID: sessionID, in: projectDirectory, lines: transcriptLines())
+        let provider = fixture.provider()
+
+        await assertProviderRejects {
+            try await provider.forceDeleteSession(fixture.session(sessionID: sessionID, projectPath: "/tmp/wrong"))
+        }
+        await assertProviderRejects {
+            try await provider.forceDeleteSession(fixture.session(sessionID: "../\(sessionID)"))
+        }
+        let foreign = SessionRecord(
+            id: sessionID, projectPath: "/tmp/claude-project", title: "", createdAt: .distantPast,
+            updatedAt: .distantPast, agentID: .codex)
+        await assertProviderRejects { try await provider.forceDeleteSession(foreign) }
+        XCTAssertTrue(FileManager.default.fileExists(atPath: fixture.transcriptURL(sessionID: sessionID).path))
+        XCTAssertTrue(try FileManager.default.contentsOfDirectory(atPath: fixture.trashDirectory.path).isEmpty)
+    }
+
+    func testForceDeleteRejectsRootAndNestedSymlinksWithoutMovingAssets() async throws {
+        let fixture = try ClaudeFixture()
+        defer { fixture.remove() }
+        let projectDirectory = try fixture.createProjectDirectory()
+        let sessionID = UUID().uuidString.lowercased()
+        try fixture.writeTranscript(sessionID: sessionID, in: projectDirectory, lines: transcriptLines())
+        let sidecar = projectDirectory.appendingPathComponent(sessionID, isDirectory: true)
+        let protected = fixture.root.appendingPathComponent("protected", isDirectory: true)
+        try FileManager.default.createDirectory(at: protected, withIntermediateDirectories: true)
+        let protectedFile = protected.appendingPathComponent("keep.txt")
+        try Data("keep".utf8).write(to: protectedFile)
+        try FileManager.default.createSymbolicLink(at: sidecar, withDestinationURL: protected)
+        let provider = fixture.provider()
+        await assertProviderRejects { try await provider.forceDeleteSession(fixture.session(sessionID: sessionID)) }
+
+        try FileManager.default.removeItem(at: sidecar)
+        let nested = sidecar.appendingPathComponent("tool-results/nested", isDirectory: true)
+        try FileManager.default.createDirectory(at: nested, withIntermediateDirectories: true)
+        try FileManager.default.createSymbolicLink(
+            at: nested.appendingPathComponent("escape.txt"), withDestinationURL: protectedFile)
+        await assertProviderRejects { try await provider.forceDeleteSession(fixture.session(sessionID: sessionID)) }
+        XCTAssertTrue(FileManager.default.fileExists(atPath: protectedFile.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: fixture.transcriptURL(sessionID: sessionID).path))
+        XCTAssertTrue(try FileManager.default.contentsOfDirectory(atPath: fixture.trashDirectory.path).isEmpty)
+    }
+
+    func testForceDeleteRejectsSymlinkedProjectsRoot() async throws {
+        let fixture = try ClaudeFixture()
+        defer { fixture.remove() }
+        let projectDirectory = try fixture.createProjectDirectory()
+        let sessionID = UUID().uuidString.lowercased()
+        try fixture.writeTranscript(sessionID: sessionID, in: projectDirectory, lines: transcriptLines())
+        let relocated = fixture.root.appendingPathComponent("relocated-projects", isDirectory: true)
+        try FileManager.default.moveItem(at: fixture.projects, to: relocated)
+        try FileManager.default.createSymbolicLink(at: fixture.projects, withDestinationURL: relocated)
+
+        await assertProviderRejects {
+            try await fixture.provider().forceDeleteSession(fixture.session(sessionID: sessionID))
+        }
+        XCTAssertTrue(try FileManager.default.contentsOfDirectory(atPath: fixture.trashDirectory.path).isEmpty)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: fixture.transcriptURL(sessionID: sessionID).path))
+    }
+
+    func testForceDeleteReportsPartialTrashFailureExplicitly() async throws {
+        let fixture = try ClaudeFixture()
+        defer { fixture.remove() }
+        let projectDirectory = try fixture.createProjectDirectory()
+        let sessionID = UUID().uuidString.lowercased()
+        try fixture.writeTranscript(sessionID: sessionID, in: projectDirectory, lines: transcriptLines())
+        let sidecar = projectDirectory.appendingPathComponent(sessionID, isDirectory: true)
+        try FileManager.default.createDirectory(at: sidecar, withIntermediateDirectories: true)
+        try Data("unknown".utf8).write(to: sidecar.appendingPathComponent("notes.txt"))
+        let trash = fixture.trashDirectory
+        let provider = ClaudeCodeSessionProvider(
+            configDirectory: fixture.root, archiveMetadataURL: fixture.archiveMetadataURL,
+            trashItem: { source in
+                if source.pathExtension == "jsonl" { throw CocoaError(.fileWriteUnknown) }
+                try FileManager.default.moveItem(at: source, to: trash.appendingPathComponent(source.lastPathComponent))
+            })
+
+        do {
+            try await provider.forceDeleteSession(fixture.session(sessionID: sessionID))
+            XCTFail("A partial move must be reported")
+        } catch {
+            XCTAssertFalse(error is AgentSessionFailure)
+            XCTAssertTrue(error.localizedDescription.contains("此前已确认移入 1 项"))
+            XCTAssertTrue(error.localizedDescription.contains("主会话文件移入废纸篓失败"))
+        }
+        XCTAssertTrue(FileManager.default.fileExists(atPath: fixture.transcriptURL(sessionID: sessionID).path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: sidecar.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: trash.appendingPathComponent(sessionID).path))
+    }
+
     private func assertProviderRejects(
         file: StaticString = #filePath, line: UInt = #line,
         operation: () async throws -> Void
@@ -445,6 +583,8 @@ final class ClaudeCodeSessionProviderTests: XCTestCase {
             XCTFail("Expected the provider to reject this unsafe operation", file: file, line: line)
         } catch is AgentSessionFailure {
             // Expected validation failure.
+        } catch is ClaudeCodeSessionProvider.DeletionError {
+            // Known unchanged failure that requires an explicit second confirmation.
         } catch {
             XCTFail("Expected AgentSessionFailure, got \(error)", file: file, line: line)
         }

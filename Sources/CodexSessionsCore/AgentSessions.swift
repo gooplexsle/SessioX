@@ -81,6 +81,12 @@ public protocol AgentSessionProvider: Sendable {
     func deleteSession(_ session: SessionRecord) async throws
 }
 
+/// A provider that can safely move a session's validated assets to Trash after
+/// the user explicitly confirms that unrecognized associated data is included.
+public protocol ForceDeletingAgentSessionProvider: AgentSessionProvider {
+    func forceDeleteSession(_ session: SessionRecord) async throws
+}
+
 public extension AgentSessionProvider {
     func archiveSession(_ session: SessionRecord) async throws {
         _ = session

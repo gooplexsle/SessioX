@@ -77,7 +77,7 @@ Download the artifact for the intended architecture, then extract the versioned 
 ## Before publishing a release
 
 - Read `CFBundleShortVersionString` and `CFBundleVersion` from `Resources/Info.plist`, then keep the release notes and both README versions consistent with them. Do not invent dates for historical versions.
-- Prefix the `CFBundleShortVersionString` with `v` for the Git tag. For the current `0.0.2` app version, the release tag is `v0.0.2`; packaging scripts and workflows do not create tags or publish releases.
+- Prefix the `CFBundleShortVersionString` with `v` for the Git tag. For the current `0.0.3` app version, the release tag is `v0.0.3`; packaging scripts and workflows do not create tags or publish releases.
 - Follow the format and synthetic-test checks in [CONTRIBUTING.md](../CONTRIBUTING.md), keeping real-history integrations disabled in CI.
 - Inspect the packaged app, signature, archive, and architecture, and record the actual hardware and terminal checks performed.
 - State the signing and notarization status and any unverified behavior in release notes. Do not describe diagnostic collection as confirmation that a reported issue is fixed.

@@ -91,9 +91,59 @@ final class ClaudeCodeSessionManagementTests: XCTestCase {
         XCTAssertTrue(store.canDeleteSession)
         XCTAssertNil(store.pendingSessionDeletion)
     }
+
+    @MainActor
+    func testUnknownClaudeSidecarOffersSeparateForceConfirmationAndCancelKeepsSession() async throws {
+        let fixture = try ClaudeManagementFixture()
+        defer { fixture.remove() }
+        try fixture.writeSession("unknown-sidecar", timestamp: 100, title: "Keep unless confirmed")
+        let (store, provider) = try fixture.makeStore(unknownSidecarIDs: ["unknown-sidecar"])
+        await store.refresh()
+        let session = try XCTUnwrap(store.sessions.first)
+        store.requestSessionDeletion(session)
+        let firstConfirmation = try XCTUnwrap(store.pendingSessionDeletion)
+        await store.confirmSessionDeletion(firstConfirmation)
+
+        let calls = await provider.mutationCalls()
+        XCTAssertEqual(calls, ["delete:unknown-sidecar"])
+        XCTAssertEqual(store.sessions.map(\.id), ["unknown-sidecar"])
+        _ = try XCTUnwrap(store.pendingClaudeForceDeletion)
+        XCTAssertNil(store.pendingSessionDeletion)
+
+        store.dismissAlert()
+
+        XCTAssertNil(store.pendingClaudeForceDeletion)
+        XCTAssertEqual(store.sessions.map(\.id), ["unknown-sidecar"])
+        let callsAfterDismiss = await provider.mutationCalls()
+        XCTAssertEqual(callsAfterDismiss, ["delete:unknown-sidecar"])
+    }
+
+    @MainActor
+    func testConfirmedClaudeForceDeletionUsesSeparateProviderCapability() async throws {
+        let fixture = try ClaudeManagementFixture()
+        defer { fixture.remove() }
+        try fixture.writeSession("force-delete", timestamp: 100, title: "Remove after confirmation")
+        let (store, provider) = try fixture.makeStore(unknownSidecarIDs: ["force-delete"])
+        await store.refresh()
+        store.requestSessionDeletion(try XCTUnwrap(store.sessions.first))
+        await store.confirmSessionDeletion(try XCTUnwrap(store.pendingSessionDeletion))
+        let forceConfirmation = try XCTUnwrap(store.pendingClaudeForceDeletion)
+        let message = ContentView(store: store).claudeForceDeletionConfirmationMessage(forceConfirmation)
+        XCTAssertTrue(message.contains("整个关联目录"))
+        XCTAssertTrue(message.contains("未识别的文件及子目录"))
+        XCTAssertTrue(message.contains("废纸篓"))
+
+        await store.confirmClaudeForceDeletion(forceConfirmation)
+
+        XCTAssertNil(store.pendingClaudeForceDeletion)
+        XCTAssertFalse(store.sessions.contains { $0.id == "force-delete" })
+        let mutationCalls = await provider.mutationCalls()
+        XCTAssertEqual(mutationCalls, ["delete:force-delete", "forceDelete:force-delete"])
+        XCTAssertEqual(store.toast, "会话已移入废纸篓")
+    }
 }
 
-private actor ClaudeManagementTestProvider: AgentSessionProvider {
+private actor ClaudeManagementTestProvider: ForceDeletingAgentSessionProvider {
     nonisolated let descriptor = AgentDescriptor(
         id: .claudeCode, displayName: "Claude Code", symbol: "sparkle",
         capabilities: [.readSessions, .viewTranscript, .resume, .archive, .delete])
@@ -101,13 +151,21 @@ private actor ClaudeManagementTestProvider: AgentSessionProvider {
     private let provider: ClaudeCodeSessionProvider
     private let transcriptDirectory: URL
     private let failingDeleteIDs: Set<String>
+    private let unknownSidecarIDs: Set<String>
     private var calls: [String] = []
 
-    init(configDirectory: URL, archiveMetadataURL: URL, transcriptDirectory: URL, failingDeleteIDs: Set<String>) {
+    init(
+        configDirectory: URL,
+        archiveMetadataURL: URL,
+        transcriptDirectory: URL,
+        failingDeleteIDs: Set<String>,
+        unknownSidecarIDs: Set<String>
+    ) {
         provider = ClaudeCodeSessionProvider(
             configDirectory: configDirectory, archiveMetadataURL: archiveMetadataURL)
         self.transcriptDirectory = transcriptDirectory
         self.failingDeleteIDs = failingDeleteIDs
+        self.unknownSidecarIDs = unknownSidecarIDs
     }
 
     func loadSessions(showSubagents: Bool) async throws -> SessionSnapshot {
@@ -139,6 +197,15 @@ private actor ClaudeManagementTestProvider: AgentSessionProvider {
         if failingDeleteIDs.contains(session.id) {
             throw AgentSessionFailure(message: "合成删除失败")
         }
+        if unknownSidecarIDs.contains(session.id) {
+            throw ClaudeCodeSessionProvider.DeletionError.unknownSidecarContents
+        }
+        let transcriptURL = transcriptDirectory.appendingPathComponent(session.id).appendingPathExtension("jsonl")
+        try FileManager.default.removeItem(at: transcriptURL)
+    }
+
+    func forceDeleteSession(_ session: SessionRecord) async throws {
+        calls.append("forceDelete:\(session.id)")
         let transcriptURL = transcriptDirectory.appendingPathComponent(session.id).appendingPathExtension("jsonl")
         try FileManager.default.removeItem(at: transcriptURL)
     }
@@ -180,7 +247,9 @@ private struct ClaudeManagementFixture {
     }
 
     @MainActor
-    func makeStore(failingDeleteIDs: Set<String> = []) throws -> (AppStore, ClaudeManagementTestProvider) {
+    func makeStore(
+        failingDeleteIDs: Set<String> = [], unknownSidecarIDs: Set<String> = []
+    ) throws -> (AppStore, ClaudeManagementTestProvider) {
         var preferences = AppPreferences()
         preferences.selectedAgent = .claudeCode
         preferences.selectedProject = projectDirectory.path
@@ -189,7 +258,8 @@ private struct ClaudeManagementFixture {
             configDirectory: configDirectory,
             archiveMetadataURL: archiveMetadataURL,
             transcriptDirectory: transcriptDirectory,
-            failingDeleteIDs: failingDeleteIDs)
+            failingDeleteIDs: failingDeleteIDs,
+            unknownSidecarIDs: unknownSidecarIDs)
         let registry = try AgentProviderRegistry(providers: [provider])
         let store = AppStore(
             preferencesURL: preferencesURL, demo: false, agentProviderRegistry: registry)

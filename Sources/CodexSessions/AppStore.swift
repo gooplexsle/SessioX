@@ -103,6 +103,7 @@ final class AppStore: ObservableObject {
     @Published var isLoadingTranscript = false
     @Published var isLaunching = false
     @Published private(set) var pendingSessionDeletion: SessionDeletionRequest?
+    @Published private(set) var pendingClaudeForceDeletion: SessionDeletionRequest?
     @Published private(set) var deletingSessionID: String?
     @Published private(set) var isRefreshingAfterDeletion = false
     @Published private(set) var sessionDeletionRecovery: SessionDeletionRecovery?
@@ -330,6 +331,7 @@ final class AppStore: ObservableObject {
         isLoading = false
         isLoadingTranscript = false
         pendingSessionDeletion = nil
+        pendingClaudeForceDeletion = nil
         deletionRecoveryBaseline = nil
         activeDeletionBaseline = nil
         activeDeletionProgress = nil
@@ -816,6 +818,7 @@ final class AppStore: ObservableObject {
             isAttachedThreadDetailsPresented
             || (preservingAttachedConfirmation && pendingSessionDeletion?.isAttachedThread == true)
         pendingSessionDeletion = nil
+        pendingClaudeForceDeletion = nil
         errorMessage = nil
         sessionDeletionRecovery = recovery
         if !preserveAttachedDetails { clearAttachedThreadDetails() }
@@ -950,6 +953,21 @@ final class AppStore: ObservableObject {
             return confirmation.sessions.contains { target in
                 sessions.contains { $0.id == target.id && $0.agentID == selectedAgent }
             }
+        case .missingOpenCodeProject(let projectPath):
+            guard selectedAgent == .openCode, !isProjectDirectoryPresent(at: projectPath) else { return false }
+            let canonicalPath = ProjectPath.canonical(projectPath)
+            let projectSessions = sessions.filter {
+                $0.agentID == .openCode && ProjectPath.canonical($0.projectPath) == canonicalPath
+            }
+            let targetsByID = Dictionary(
+                confirmation.sessions.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+            guard !projectSessions.isEmpty, targetsByID.count == confirmation.sessions.count,
+                Set(targetsByID.keys) == Set(projectSessions.map(\.id))
+            else { return false }
+            return projectSessions.allSatisfy { current in
+                guard let target = targetsByID[current.id] else { return false }
+                return ThreadMetadata(session: current) == target
+            }
         case .inspectedAttachedThread(let detailsID):
             guard selectedAgent == .codex, confirmation.sessions.count == 1,
                 let details = attachedThreadDeletionDetails,
@@ -959,6 +977,34 @@ final class AppStore: ObservableObject {
             else { return false }
             return details.metadata[confirmation.session.id] == confirmation.session
         }
+    }
+
+    private func isProjectDirectoryPresent(at path: String) -> Bool {
+        var isDirectory: ObjCBool = false
+        return FileManager.default.fileExists(atPath: path, isDirectory: &isDirectory) && isDirectory.boolValue
+    }
+
+    @discardableResult
+    func requestOpenCodeProjectSessionDeletion(_ path: String) -> Bool {
+        guard !isDemo, selectedAgent == .openCode, selectedAgentCapabilities.contains(.delete),
+            !isLoading, !isMutatingSession, errorMessage == nil, pendingSessionDeletion == nil,
+            !isProjectDirectoryPresent(at: path)
+        else { return false }
+
+        let canonicalPath = ProjectPath.canonical(path)
+        guard !canonicalPath.isEmpty,
+            projects.contains(where: { ProjectPath.canonical($0.path) == canonicalPath && !$0.exists })
+        else { return false }
+
+        let projectSessions = sessions.filter {
+            $0.agentID == .openCode && ProjectPath.canonical($0.projectPath) == canonicalPath
+        }
+        guard !projectSessions.isEmpty else { return false }
+
+        pendingSessionDeletion = SessionDeletionRequest(
+            sessions: projectSessions, connectionID: connectionID,
+            missingOpenCodeProjectPath: canonicalPath)
+        return true
     }
 
     private func preserveAttachedThreadDeletionDetails(_ identifiers: [String], connectionID: UUID) {
@@ -1016,10 +1062,37 @@ final class AppStore: ObservableObject {
     }
 
     func confirmSessionDeletion(_ confirmation: SessionDeletionRequest) async {
-        guard !isDemo, canDeleteSession, canConfirmSessionDeletion(confirmation) else {
+        await performSessionDeletion(confirmation, forceClaudeSidecar: false)
+    }
+
+    func confirmClaudeForceDeletion(_ confirmation: SessionDeletionRequest) async {
+        guard let pending = pendingClaudeForceDeletion, pending.id == confirmation.id,
+            confirmation.connectionID == connectionID,
+            confirmation.sessions.count == 1,
+            !confirmation.isBatch,
+            !confirmation.isAttachedThread,
+            selectedAgent == .claudeCode,
+            canConfirmSessionDeletion(confirmation),
+            confirmation.sessions.allSatisfy({ target in
+                sessions.contains { $0.agentID == .claudeCode && ThreadMetadata(session: $0) == target }
+            }),
+            agentProviderRegistry?.provider(for: .claudeCode) is any ForceDeletingAgentSessionProvider
+        else { return }
+        await performSessionDeletion(confirmation, forceClaudeSidecar: true)
+    }
+
+    private func performSessionDeletion(_ confirmation: SessionDeletionRequest, forceClaudeSidecar: Bool) async {
+        guard !isDemo, canDeleteSession else { return }
+        guard canConfirmSessionDeletion(confirmation) else {
+            if confirmation.missingOpenCodeProjectPath != nil {
+                pendingSessionDeletion = nil
+                errorMessage = L10n.string(
+                    "项目目录或关联会话已变化，未执行删除。请刷新后重新确认。")
+            }
             return
         }
         pendingSessionDeletion = nil
+        pendingClaudeForceDeletion = nil
         let agent = selectedAgent
         var repository: SessionRepository?
         var provider: (any AgentSessionProvider)?
@@ -1064,6 +1137,7 @@ final class AppStore: ObservableObject {
         var failures: [String] = []
         var blockingAttachedThreadIDs: [String] = []
         var unknownDetail: String?
+        var forceDeleteConfirmation: SessionDeletionRequest?
         for (index, target) in targets.enumerated() {
             guard deletionRequest == request, connectionID == sourceConnection else { return }
             if deletedSessionIDs.contains(target.id) {
@@ -1077,13 +1151,21 @@ final class AppStore: ObservableObject {
             deletingSessionID = target.id
             deletionProgressText = L10n.string("正在删除 %ld/%ld", index + 1, targets.count)
             deletionAwaitingReply = true
+            let targetSession = sessions.first(where: { $0.id == target.id && $0.agentID == agent })
             do {
                 if let repository {
                     try await repository.deleteSession(id: target.id)
-                } else if let provider,
-                    let session = sessions.first(where: { $0.id == target.id && $0.agentID == agent })
-                {
-                    try await provider.deleteSession(session)
+                } else if let provider, let targetSession {
+                    if forceClaudeSidecar {
+                        guard let forceProvider = provider as? any ForceDeletingAgentSessionProvider,
+                            agent == .claudeCode
+                        else {
+                            throw AgentSessionFailure(message: L10n.string("此 Agent 不支持强制移入废纸篓。"))
+                        }
+                        try await forceProvider.forceDeleteSession(targetSession)
+                    } else {
+                        try await provider.deleteSession(targetSession)
+                    }
                 } else {
                     throw AgentSessionFailure(message: L10n.string("会话已不存在，请刷新列表。"))
                 }
@@ -1099,6 +1181,21 @@ final class AppStore: ObservableObject {
                     mergeDeletionBaseline(baseline)
                     alreadyDeletedCount += 1
                 } else if error is AgentSessionFailure {
+                    failures.append("\(target.displayTitle)：\(error.localizedDescription)")
+                    activeDeletionProgress?.failures[target.id] = "\(target.displayTitle)：\(error.localizedDescription)"
+                    if confirmation.isArchivedBatch { break }
+                } else if let deletionError = error as? ClaudeCodeSessionProvider.DeletionError {
+                    if deletionError == .unknownSidecarContents,
+                        !forceClaudeSidecar,
+                        targets.count == 1,
+                        agent == .claudeCode,
+                        let targetSession,
+                        provider is any ForceDeletingAgentSessionProvider
+                    {
+                        forceDeleteConfirmation = SessionDeletionRequest(
+                            session: targetSession, connectionID: sourceConnection)
+                        break
+                    }
                     failures.append("\(target.displayTitle)：\(error.localizedDescription)")
                     activeDeletionProgress?.failures[target.id] = "\(target.displayTitle)：\(error.localizedDescription)"
                     if confirmation.isArchivedBatch { break }
@@ -1119,6 +1216,10 @@ final class AppStore: ObservableObject {
                     break
                 }
             }
+        }
+        if let forceDeleteConfirmation {
+            pendingClaudeForceDeletion = forceDeleteConfirmation
+            return
         }
         let confirmedCount = deletedCount + alreadyDeletedCount
         if let unknownDetail {
@@ -1417,6 +1518,7 @@ final class AppStore: ObservableObject {
         archivingSessionID = current.id
         isRestoringSession = !archived
         pendingSessionDeletion = nil
+        pendingClaudeForceDeletion = nil
         errorMessage = nil
         cancelTranscriptRequest()
         defer {
@@ -1500,6 +1602,7 @@ final class AppStore: ObservableObject {
         batchArchiveRequest = request
         isBatchArchiving = true
         pendingSessionDeletion = nil
+        pendingClaudeForceDeletion = nil
         errorMessage = nil
         defer {
             if batchArchiveRequest == request {
@@ -1779,6 +1882,7 @@ final class AppStore: ObservableObject {
         archiveRequest = UUID()
         clearAttachedThreadDetails()
         pendingSessionDeletion = nil
+        pendingClaudeForceDeletion = nil
         deletingSessionID = nil
         archivingSessionID = nil
         isRestoringSession = false
@@ -1911,6 +2015,7 @@ final class AppStore: ObservableObject {
         archiveRequest = UUID()
         clearAttachedThreadDetails()
         pendingSessionDeletion = nil
+        pendingClaudeForceDeletion = nil
         deletingSessionID = nil
         activeDeletionBaseline = nil
         activeDeletionProgress = nil

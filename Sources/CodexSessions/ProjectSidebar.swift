@@ -4,14 +4,27 @@ import SwiftUI
 
 struct ProjectSidebar: View {
     @ObservedObject var store: AppStore
+    @StateObject private var branchStore: ProjectGitBranchStore
     @State private var pendingProjectRemoval: ProjectRecord?
+    @State private var projectSearchText = ""
+    @State private var lastBranchRefreshRequest: ProjectBranchRefreshRequest?
+    @Environment(\.scenePhase) private var scenePhase
+
+    init(store: AppStore, branchReader: any ProjectGitBranchReading = ProjectGitBranchReader()) {
+        self.store = store
+        _branchStore = StateObject(wrappedValue: ProjectGitBranchStore(reader: branchReader))
+    }
 
     var body: some View {
-        let projects = store.projects
+        let projects = ProjectSearch.filter(store.projects, query: projectSearchText)
         let favoriteProjects = projects.filter(\.isFavorite)
         let otherProjects = projects.filter { !$0.isFavorite }
+        let branchRefreshRequest = ProjectBranchRefreshRequest(
+            agent: store.selectedAgent, paths: projects.map { ProjectPath.canonical($0.path) }.sorted(),
+            revision: store.refreshRevision, isActive: scenePhase == .active)
 
         VStack(spacing: 0) {
+            projectSearchField
             List(
                 selection: Binding<SidebarSelection?>(
                     get: { store.navigation }, set: { if let value = $0 { store.navigate(value) } })
@@ -32,16 +45,28 @@ struct ProjectSidebar: View {
                     Section("收藏项目") { ForEach(favoriteProjects) { project in projectRow(project) } }
                 }
                 Section("项目文件夹") {
-                    ForEach(otherProjects) { project in projectRow(project) }
+                    if projects.isEmpty, ProjectSearch.hasQuery(projectSearchText) {
+                        VStack(alignment: .leading, spacing: 7) {
+                            Label("没有匹配的项目", systemImage: "folder.badge.questionmark")
+                                .foregroundStyle(.secondary)
+                            Button("清除搜索") { projectSearchText = "" }
+                                .buttonStyle(.link)
+                        }
+                        .padding(.vertical, 5)
+                    } else {
+                        ForEach(otherProjects) { project in projectRow(project) }
+                    }
                 }
             }
             .listStyle(.sidebar)
             .alert(item: $pendingProjectRemoval) { project in
-                Alert(
+                let removalMessage =
+                    store.selectedAgent == .openCode
+                    ? "“\(project.name)”将从 SessioX 项目侧栏移除，项目收藏会清除，会话收藏会保留。仍可在全部会话和已归档中查看 OpenCode 会话，也可从会话菜单重新显示项目。不会删除项目文件夹，也不会从 OpenCode SQLite 数据库删除会话或对话。"
+                    : "“\(project.name)”将从项目侧栏移除，项目收藏会清除，会话收藏会保留。会话仍可在全部会话和已归档中查看，也可从会话菜单重新显示项目。不会删除项目文件夹或 Codex 会话历史。"
+                return Alert(
                     title: Text("从 SessioX 移除项目？"),
-                    message: Text(
-                        "“\(project.name)”将从项目侧栏移除，项目收藏会清除，会话收藏会保留。会话仍可在全部会话和已归档中查看，也可从会话菜单重新显示项目。不会删除项目文件夹或 Codex 会话历史。"
-                    ),
+                    message: Text(removalMessage),
                     primaryButton: .destructive(Text("从侧栏移除")) { store.removeProject(project.path) },
                     secondaryButton: .cancel()
                 )
@@ -72,6 +97,56 @@ struct ProjectSidebar: View {
             }
             .padding(.horizontal, 16).padding(.vertical, 12)
         }
+        .onChange(of: store.selectedAgent) { _, _ in projectSearchText = "" }
+        .task(id: branchRefreshRequest) {
+            guard branchRefreshRequest.isActive else { return }
+            let forceRefresh =
+                lastBranchRefreshRequest.map {
+                    $0.agent == branchRefreshRequest.agent && $0.revision != branchRefreshRequest.revision
+                } ?? false
+            lastBranchRefreshRequest = branchRefreshRequest
+            await refreshBranches(paths: branchRefreshRequest.paths, forceRefresh: forceRefresh)
+            while !Task.isCancelled {
+                do {
+                    try await Task.sleep(for: .seconds(10))
+                } catch {
+                    return
+                }
+                guard !Task.isCancelled else { return }
+                await refreshBranches(paths: branchRefreshRequest.paths, forceRefresh: false)
+            }
+        }
+    }
+
+    private var projectSearchField: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+            TextField("搜索项目名称或路径", text: $projectSearchText)
+                .textFieldStyle(.plain)
+                .accessibilityIdentifier("project-search")
+            if !projectSearchText.isEmpty {
+                Button {
+                    projectSearchText = ""
+                } label: {
+                    Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
+                }
+                .buttonStyle(.plain)
+                .help(L10n.string("清除搜索"))
+                .accessibilityLabel(L10n.string("清除搜索"))
+            }
+        }
+        .padding(.horizontal, 9)
+        .padding(.vertical, 7)
+        .background(.quaternary, in: RoundedRectangle(cornerRadius: 7))
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
+    }
+
+    private func refreshBranches(paths: [String], forceRefresh: Bool) async {
+        for path in paths {
+            guard !Task.isCancelled else { return }
+            await branchStore.refresh(path: path, forceRefresh: forceRefresh)
+        }
     }
 
     private var statusText: String {
@@ -87,14 +162,37 @@ struct ProjectSidebar: View {
 
     private func projectRow(_ project: ProjectRecord) -> some View {
         let archivedSessionCount = project.archivedSessionCount
+        let isMissingOpenCodeProject = store.selectedAgent == .openCode && !project.exists && !store.isDemo
 
         return HStack(alignment: .top, spacing: 9) {
             Image(systemName: project.exists || store.isDemo ? "folder" : "folder.badge.questionmark")
                 .foregroundStyle(project.exists || store.isDemo ? Color.accentColor : Color.secondary).padding(.top, 2)
             VStack(alignment: .leading, spacing: 4) {
-                Text(project.name).lineLimit(1)
+                Text(project.name)
+                    .lineLimit(1)
+                    .foregroundStyle(isMissingOpenCodeProject ? Color.secondary : Color.primary)
                 Text(ProjectPath.abbreviated(URL(fileURLWithPath: project.path).deletingLastPathComponent().path))
-                    .font(.system(size: 10)).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+                    .font(.system(size: 10))
+                    .foregroundStyle(isMissingOpenCodeProject ? Color.secondary.opacity(0.75) : Color.secondary)
+                    .lineLimit(1).truncationMode(.middle)
+                if isMissingOpenCodeProject {
+                    Label("目录已不存在", systemImage: "exclamationmark.circle")
+                        .font(.system(size: 10))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+                if let branch = branchSubtitle(for: project) {
+                    HStack(spacing: 4) {
+                        Image(systemName: "arrow.triangle.branch")
+                        Text(branch).lineLimit(1).truncationMode(.middle)
+                    }
+                    .font(.system(size: 10))
+                    .foregroundStyle(.secondary)
+                    .help(branch)
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel(L10n.string("Git 分支"))
+                    .accessibilityValue(branch)
+                }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .layoutPriority(1)
@@ -116,19 +214,38 @@ struct ProjectSidebar: View {
                     .padding(.top, 1)
                     .fixedSize(horizontal: true, vertical: false)
             }
+            if isMissingOpenCodeProject {
+                Button(role: .destructive) {
+                    _ = store.requestOpenCodeProjectSessionDeletion(project.path)
+                } label: {
+                    Image(systemName: "trash")
+                        .font(.caption)
+                }
+                .buttonStyle(.borderless)
+                .fixedSize(horizontal: true, vertical: false)
+                .disabled(store.isLoading || store.isMutatingSession || store.errorMessage != nil)
+                .accessibilityLabel(L10n.string("删除此项目关联的 OpenCode 会话和对话"))
+                .accessibilityIdentifier("delete-opencode-project-sessions")
+                .help(
+                    L10n.string("永久删除此缺失目录关联的 OpenCode 会话及对话，不删除项目文件夹。"))
+            }
             Button(role: .destructive) {
                 pendingProjectRemoval = project
             } label: {
                 Image(systemName: "minus.circle")
                     .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(isMissingOpenCodeProject ? Color.red : Color.secondary)
             }
             .buttonStyle(.borderless)
             .fixedSize(horizontal: true, vertical: false)
             .disabled(store.isLoading || store.isMutatingSession)
             .accessibilityLabel(L10n.string("从项目侧栏移除 %@", project.name))
             .accessibilityIdentifier("remove-project")
-            .help("从 SessioX 项目侧栏移除")
+            .help(
+                isMissingOpenCodeProject
+                    ? L10n.string("仅从 SessioX 侧栏移除项目，不删除 OpenCode 会话或对话。")
+                    : L10n.string("从 SessioX 项目侧栏移除")
+            )
         }
         .frame(minWidth: 173, maxWidth: .infinity, alignment: .leading)
         .modifier(ProjectSidebarRowDiagnostics(store: store, project: project))
@@ -148,7 +265,25 @@ struct ProjectSidebar: View {
             }
             .disabled(store.isLaunching || store.isMutatingSession)
         }
+        .task(id: ProjectPath.canonical(project.path)) {
+            await branchStore.refresh(path: project.path)
+        }
     }
+
+    private func branchSubtitle(for project: ProjectRecord) -> String? {
+        switch branchStore.state(for: project.path) {
+        case let .branch(name): return name
+        case let .detached(hash): return L10n.string("分离 HEAD · %@", hash)
+        case .loading, .unavailable, nil: return nil
+        }
+    }
+}
+
+private struct ProjectBranchRefreshRequest: Equatable {
+    let agent: AgentID
+    let paths: [String]
+    let revision: Int
+    let isActive: Bool
 }
 
 private struct ProjectSidebarLayoutMetrics: Equatable {

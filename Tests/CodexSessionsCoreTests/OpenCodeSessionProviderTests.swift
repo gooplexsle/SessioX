@@ -136,6 +136,29 @@ final class OpenCodeSessionProviderTests: XCTestCase {
         XCTAssertFalse(reloaded.sessions.contains { $0.id == "delete-me" && $0.isArchived })
     }
 
+    func testDeleteUsesExistingWorkingDirectoryWhenProjectDirectoryIsMissing() async throws {
+        let fixture = try OpenCodeFixture(schema: .current)
+        defer { fixture.remove() }
+        let missingProject = fixture.root.appendingPathComponent("removed-project", isDirectory: true)
+        try fixture.insertSession(
+            id: "missing-project-session", title: "Missing project", schema: .current,
+            directory: missingProject.path)
+        let runner = OpenCodeDeleteRunner()
+        let provider = fixture.provider(deleteRunner: { await runner.record($0) })
+        let session = fixture.session(id: "missing-project-session", projectPath: missingProject.path)
+
+        try await provider.deleteSession(session)
+
+        let commands = await runner.commands()
+        let command = try XCTUnwrap(commands.first)
+        XCTAssertNotEqual(command.workingDirectory, missingProject.path)
+        XCTAssertEqual(command.workingDirectory, FileManager.default.homeDirectoryForCurrentUser.path)
+        var isDirectory: ObjCBool = false
+        XCTAssertTrue(
+            FileManager.default.fileExists(atPath: command.workingDirectory, isDirectory: &isDirectory)
+                && isDirectory.boolValue)
+    }
+
     func testDeletingParentClearsArchiveOverridesForItsChildSessions() async throws {
         let fixture = try OpenCodeFixture(schema: .current)
         defer { fixture.remove() }
@@ -306,15 +329,19 @@ private struct OpenCodeFixture {
             updatedAt: .distantPast, agentID: agentID)
     }
 
-    func insertSession(id: String, title: String, archived: Bool = false, parentID: String? = nil, schema: Schema)
+    func insertSession(
+        id: String, title: String, archived: Bool = false, parentID: String? = nil, schema: Schema,
+        directory: String? = nil
+    )
         throws
     {
         let table = schema == .legacy ? "session" : "session_v2"
+        let sessionDirectory = directory ?? root.path
         try withDatabase { database in
             try Self.execute(
                 """
                 INSERT INTO \(table) (id, project_id, directory, title, time_created, time_updated, time_archived, parent_id)
-                VALUES ('\(id)', 'project', '\(root.path)', '\(title)', 1700000000000, 1700000001000,
+                VALUES ('\(id)', 'project', '\(sessionDirectory)', '\(title)', 1700000000000, 1700000001000,
                     \(archived ? "1700000002000" : "NULL"), \(parentID.map { "'\($0)'" } ?? "NULL"));
                 """, on: database)
         }

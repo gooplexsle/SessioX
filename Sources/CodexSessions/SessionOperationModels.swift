@@ -5,6 +5,7 @@ struct SessionDeletionRequest: Identifiable {
     enum Source: Equatable {
         case listedSessions
         case inspectedAttachedThread(detailsID: UUID)
+        case missingOpenCodeProject(path: String)
     }
 
     let id = UUID()
@@ -20,6 +21,11 @@ struct SessionDeletionRequest: Identifiable {
         return false
     }
 
+    var missingOpenCodeProjectPath: String? {
+        guard case .missingOpenCodeProject(let path) = source else { return nil }
+        return path
+    }
+
     init(session: SessionRecord, connectionID: UUID) {
         self.init(sessions: [session], connectionID: connectionID, isBatch: false, isArchivedBatch: false)
     }
@@ -33,6 +39,15 @@ struct SessionDeletionRequest: Identifiable {
         self.source = .listedSessions
         self.isBatch = isBatch
         self.isArchivedBatch = isArchivedBatch
+    }
+
+    init(sessions: [SessionRecord], connectionID: UUID, missingOpenCodeProjectPath: String) {
+        precondition(!sessions.isEmpty)
+        self.sessions = sessions.map(ThreadMetadata.init(session:))
+        self.connectionID = connectionID
+        self.source = .missingOpenCodeProject(path: ProjectPath.canonical(missingOpenCodeProjectPath))
+        self.isBatch = false
+        self.isArchivedBatch = false
     }
 
     init(attachedThread: ThreadMetadata, detailsID: UUID, connectionID: UUID) {

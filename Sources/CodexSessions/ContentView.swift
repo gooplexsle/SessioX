@@ -95,24 +95,33 @@ struct ContentView: View {
             isPresented: Binding(
                 get: {
                     !isDeletionInteractionBlocked && !isAttachedThreadDetailsVisible
-                        && (store.pendingSessionDeletion != nil || store.errorMessage != nil)
+                        && (store.pendingSessionDeletion != nil || store.pendingClaudeForceDeletion != nil
+                            || store.errorMessage != nil)
                 },
                 set: { if !$0 && !isDeletionInteractionBlocked { store.dismissAlertPresentation() } }
             )
         ) {
-            if let confirmation = store.pendingSessionDeletion {
+            if let confirmation = store.pendingClaudeForceDeletion {
+                Button("取消", role: .cancel) { store.dismissAlert() }
+                    .keyboardShortcut(.cancelAction)
+                Button(L10n.string("强制移入废纸篓"), role: .destructive) {
+                    Task { await store.confirmClaudeForceDeletion(confirmation) }
+                }
+            } else if let confirmation = store.pendingSessionDeletion {
                 Button("取消", role: .cancel) { store.dismissAlert() }
                     .keyboardShortcut(.cancelAction)
                 Button(
-                    confirmation.isAttachedThread
-                        ? L10n.string("永久删除附属会话")
-                        : store.selectedAgent == .claudeCode
-                            ? confirmation.sessions.count > 1
-                                ? L10n.string("移入废纸篓 %ld 个会话", confirmation.sessions.count)
-                                : L10n.string("移入废纸篓")
-                            : confirmation.sessions.count > 1
-                                ? L10n.string("永久删除 %ld 个会话", confirmation.sessions.count)
-                                : L10n.string("永久删除"),
+                    confirmation.missingOpenCodeProjectPath != nil
+                        ? L10n.string("永久删除项目会话")
+                        : confirmation.isAttachedThread
+                            ? L10n.string("永久删除附属会话")
+                            : store.selectedAgent == .claudeCode
+                                ? confirmation.sessions.count > 1
+                                    ? L10n.string("移入废纸篓 %ld 个会话", confirmation.sessions.count)
+                                    : L10n.string("移入废纸篓")
+                                : confirmation.sessions.count > 1
+                                    ? L10n.string("永久删除 %ld 个会话", confirmation.sessions.count)
+                                    : L10n.string("永久删除"),
                     role: .destructive
                 ) {
                     Task { await store.confirmSessionDeletion(confirmation) }
@@ -136,7 +145,9 @@ struct ContentView: View {
                 }
             }
         } message: {
-            if let confirmation = store.pendingSessionDeletion {
+            if let confirmation = store.pendingClaudeForceDeletion {
+                Text(claudeForceDeletionConfirmationMessage(confirmation))
+            } else if let confirmation = store.pendingSessionDeletion {
                 Text(deletionConfirmationMessage(confirmation))
             } else if let details = store.attachedThreadDeletionDetails {
                 Text(
@@ -163,7 +174,15 @@ struct ContentView: View {
     }
 
     var alertTitle: String {
+        if store.pendingClaudeForceDeletion != nil {
+            return L10n.string("将会话及全部关联数据强制移入废纸篓？")
+        }
         if let confirmation = store.pendingSessionDeletion {
+            if let projectPath = confirmation.missingOpenCodeProjectPath {
+                return L10n.string(
+                    "永久删除“%@”的 %ld 个 OpenCode 会话？",
+                    URL(fileURLWithPath: projectPath).lastPathComponent, confirmation.sessions.count)
+            }
             if confirmation.isAttachedThread { return L10n.string("永久删除此附属会话？") }
             if store.selectedAgent == .claudeCode {
                 return confirmation.sessions.count > 1
@@ -184,7 +203,36 @@ struct ContentView: View {
                 ? L10n.string("操作未完成") : L10n.string("附属会话阻止了删除"))
     }
 
+    func claudeForceDeletionConfirmationMessage(_ confirmation: SessionDeletionRequest) -> String {
+        let titles = confirmation.sessions.prefix(3).map { "• \(confirmationTitle($0, limit: 80))" }
+            .joined(separator: "\n")
+        let remaining =
+            confirmation.sessions.count > 3
+            ? "\n\(L10n.string("另有 %ld 个选中会话。", confirmation.sessions.count - 3))" : ""
+        return """
+            \(L10n.string("已选中 %ld 个会话：", confirmation.sessions.count))
+            \(titles)\(remaining)
+
+            \(L10n.string("普通删除发现未识别的关联内容，尚未移动这些会话的数据。继续将把所列 Claude Code 会话的主 JSONL 文件和整个关联目录（包括未识别的文件及子目录）移入 macOS 废纸篓。项目文件夹不会被删除。你可以稍后在 Finder 废纸篓中恢复这些数据。"))
+            """
+    }
+
     func deletionConfirmationMessage(_ confirmation: SessionDeletionRequest) -> String {
+        if let projectPath = confirmation.missingOpenCodeProjectPath {
+            let titles = confirmation.sessions.prefix(3)
+                .map { "• \(confirmationTitle($0, limit: 60))" }
+                .joined(separator: "\n")
+            let remaining =
+                confirmation.sessions.count > 3
+                ? "\n\(L10n.string("另有 %ld 个会话未列出。", confirmation.sessions.count - 3))" : ""
+            return """
+                \(L10n.string("项目文件夹：%@", projectPath))
+                \(L10n.string("将删除 %ld 个当前记录的会话：", confirmation.sessions.count))
+                \(titles)\(remaining)
+
+                \(L10n.string("将永久删除此缺失目录关联的 OpenCode 会话记录和对话数据，并级联删除所选会话的子会话。此操作无法撤销。项目文件夹及其中的项目文件不会被删除。"))
+                """
+        }
         if !confirmation.isAttachedThread, store.selectedAgent == .claudeCode {
             return claudeCodeDeletionConfirmationMessage(confirmation)
         }

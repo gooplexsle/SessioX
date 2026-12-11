@@ -2,16 +2,18 @@
 
 # SessioX
 
-A native macOS app for organizing Codex sessions by project folder, reviewing history, and continuing work in a terminal.
+A native macOS app for organizing Codex, Claude Code, and OpenCode sessions by project folder, reviewing history, and continuing work in a terminal.
 
 [简体中文](README.zh-CN.md) · [Contributing](CONTRIBUTING.md) · [Changelog](CHANGELOG.md) · [Security](SECURITY.md)
 
 ![CI](https://github.com/gooplexsle/SessioX/actions/workflows/ci.yml/badge.svg) ![Latest Release](https://img.shields.io/github/v/release/gooplexsle/SessioX) ![GitHub downloads](https://img.shields.io/github/downloads/gooplexsle/SessioX/total) ![GitHub stars](https://img.shields.io/github/stars/gooplexsle/SessioX?style=social) ![macOS](https://img.shields.io/badge/macOS-14%2B-000000?logo=apple&logoColor=white) ![Swift](https://img.shields.io/badge/Swift-6.0-orange?logo=swift&logoColor=white) ![License](https://img.shields.io/badge/license-MIT-green)
 
-Version **0.0.2 (build 2)**. Choose System, English, or Simplified Chinese in Settings; language changes take effect immediately. System follows the preferred language configured in macOS, falling back to Simplified Chinese for unsupported languages. Session content, project paths, and underlying system or agent error messages remain in their original language. [Release](https://github.com/gooplexsle/SessioX/releases/latest) · [CI workflow](.github/workflows/ci.yml) · [Build packages workflow](.github/workflows/build-packages.yml)
+Version **0.0.3 (build 3)**. Choose System, English, or Simplified Chinese in Settings; language changes take effect immediately. System follows the preferred language configured in macOS, falling back to Simplified Chinese for unsupported languages. Session content, project paths, and underlying system or agent error messages remain in their original language. [Release](https://github.com/gooplexsle/SessioX/releases/latest) · [CI workflow](.github/workflows/ci.yml) · [Build packages workflow](.github/workflows/build-packages.yml)
 
 ## Features
 
+- Switch between Codex, Claude Code, and OpenCode sessions. Search project names and paths in the sidebar; project rows asynchronously show the current Git branch or detached HEAD, with no branch row for non-Git projects.
+- Manually check Settings for a newer published public GitHub stable release. SessioX reports the version and links to its Release page; it does not download or install updates automatically.
 - Group sessions by their Codex working directory (`cwd`), distinguish projects by full path, and favorite or hide projects. Discovered projects remain in the sidebar after their last session is deleted, including after a refresh or app restart. SessioX does not scan your disk for projects.
 - Add a project folder from the sidebar before starting its first session. New projects show 0 sessions and remain after a refresh or app restart. Adding a folder does not scan its contents or create a Codex session.
 - Search session titles, first messages, paths, branches, and IDs. Load earlier messages on demand and view Markdown, code, and tool output.
@@ -22,8 +24,10 @@ Version **0.0.2 (build 2)**. Choose System, English, or Simplified Chinese in Se
 ## Session behavior
 
 - Hiding a project removes it from the sidebar and clears its project favorite. Its sessions and session favorites remain available under All Sessions or Archived. Add the folder again or use a session's Show Project action to restore it to the sidebar.
+- If an OpenCode project directory is missing, its sidebar row is dimmed and its conversations remain viewable from OpenCode's local SQLite database. The trash button can permanently delete all active and archived OpenCode sessions and conversations associated with that missing path. The separate remove button only hides the project in SessioX and keeps its session data without deleting or changing an existing project directory.
 - Archiving uses the Codex API. Archived sessions can be restored or deleted. Restoring a session does not restore its spawned children.
-- Deletion is permanent, requires confirmation, and does not delete project files. Batch deletion proceeds one session at a time and stops when a result is uncertain. An `attached thread` blocker can be inspected and deleted only after separate confirmation.
+- Codex and OpenCode deletion is permanent and requires confirmation. Claude Code sessions are moved to the macOS Trash and can be restored in Finder; project folders are not deleted. If normal Claude Code deletion finds unrecognized sidecar contents, it stops without moving files. A separate confirmation can move that session's transcript and its associated directory, including unrecognized regular files and directories, to Trash. Symbolic links and special files are rejected.
+- Batch deletion proceeds one session at a time and stops when a result is uncertain. An `attached thread` blocker can be inspected and deleted only after separate confirmation.
 - SessioX cannot reliably detect sessions running in arbitrary external terminals. Status describes only the connected App Server; “not loaded” does not mean stopped. Lists update at startup and on refresh.
 
 ## Build and install

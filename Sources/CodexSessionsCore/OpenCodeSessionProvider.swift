@@ -159,7 +159,8 @@ public actor OpenCodeSessionProvider: AgentSessionProvider {
 
         let command = AgentResumeCommand(
             executable: "opencode", arguments: ["session", "delete", root.id],
-            workingDirectory: root.directory, environment: ["PATH": Self.agentPath()])
+            workingDirectory: Self.existingWorkingDirectory(preferred: root.directory),
+            environment: ["PATH": Self.agentPath()])
         do {
             try await deleteRunner(command)
         } catch {
@@ -610,6 +611,14 @@ public actor OpenCodeSessionProvider: AgentSessionProvider {
             ]
             + nvmBins + ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin", inherited])
             .filter { !$0.isEmpty }.joined(separator: ":")
+    }
+
+    private static func existingWorkingDirectory(preferred path: String) -> String {
+        var isDirectory: ObjCBool = false
+        if FileManager.default.fileExists(atPath: path, isDirectory: &isDirectory), isDirectory.boolValue {
+            return path
+        }
+        return FileManager.default.homeDirectoryForCurrentUser.path
     }
 
     private static func runProcess(_ command: AgentResumeCommand) async throws {

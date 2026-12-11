@@ -1,12 +1,16 @@
 # Changelog
 
-## 0.0.2 — build 2
+## 0.0.3 — build 3
 
 ### Added
 
 - Select the app language in Settings, or follow the macOS system language.
 - Switch between Codex, Claude Code, and OpenCode sessions, with agent-specific project favorites and a visible agent indicator in the session list.
 - Manage local Claude Code sessions and OpenCode session history.
+- Search project names and paths in the sidebar; project rows asynchronously show a Git branch or detached HEAD, and omit the branch row for non-Git projects.
+- After normal Claude Code deletion stops on unrecognized sidecar contents, confirm separately to move the selected transcript and its associated directory, including unrecognized regular files and directories, to the macOS Trash for later restoration in Finder. Symbolic links and special files are rejected.
+- Check manually in Settings for a newer published public GitHub stable release; SessioX reports it and links to the Release page without downloading or installing it.
+- Dim OpenCode projects whose directories are missing while keeping their local SQLite conversations viewable. A dedicated sidebar action can permanently delete active and archived sessions and conversations associated with that path; the separate remove action only hides the project in SessioX, preserves its session data, and does not change an existing project directory.
 
 ### Improved
 

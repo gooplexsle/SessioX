@@ -360,6 +360,9 @@
 "OpenCode" = "OpenCode";
 "正在读取 OpenCode 本地会话…" = "Reading local OpenCode sessions…";
 "范围：多个项目" = "Scope: multiple projects";
+"搜索项目名称或路径" = "Search project names or paths";
+"没有匹配的项目" = "No matching projects";
+"分离 HEAD · %@" = "Detached HEAD · %@";
 "永久删除 %ld 个 OpenCode 会话？" = "Permanently Delete %ld OpenCode Sessions?";
 "永久删除此 OpenCode 会话？" = "Permanently Delete This OpenCode Session?";
 "将通过 OpenCode 永久删除这些选中会话及其子会话的历史记录，此操作无法撤销。项目文件不会被删除。" = "OpenCode will permanently delete the selected sessions and their child sessions. This cannot be undone. Project files will not be deleted.";
@@ -371,3 +374,55 @@
 "OpenCode 取消归档只更新 SessioX 本地 metadata 中此会话的记录；不会更改 OpenCode 数据，也不会自动取消子会话的归档。" = "OpenCode unarchiving updates only this session's SessioX local metadata. It does not change OpenCode data or unarchive child sessions automatically.";
 "OpenCode 归档只在 SessioX 本地 metadata 中逐个记录所选会话；不会更改 OpenCode 数据，也不会影响未选会话或未选子会话。" = "OpenCode archiving records each selected session in SessioX local metadata. It does not change OpenCode data or affect unselected sessions or child sessions.";
 "OpenCode 取消归档只更新 SessioX 本地 metadata 中所选会话的记录；不会更改 OpenCode 数据，也不会影响未选会话或未选子会话。" = "OpenCode unarchiving updates the selected sessions' SessioX local metadata. It does not change OpenCode data or affect unselected sessions or child sessions.";
+
+/* Software updates */
+"软件更新" = "Software Update";
+"检查更新…" = "Check for Updates…";
+"正在检查…" = "Checking…";
+"打开 GitHub Release" = "Open GitHub Release";
+"检查公开 GitHub Release，不会自动下载或安装。" = "Checks public GitHub releases; downloads and installation are not automatic.";
+"正在查询 GitHub 最新版本…" = "Checking GitHub for the latest release…";
+"发现新版本 %@（当前版本 %@）。" = "Version %@ is available (current: %@).";
+"当前版本 %@，GitHub 最新正式版为 %@；没有可用更新。" = "Current version %@; latest stable GitHub release is %@. No update is available.";
+"GitHub 上还没有可用的正式版。" = "There is no stable GitHub release yet.";
+"忽略预发布版本 %@；此检查只提供正式版。" = "Ignoring prerelease %@; this check only offers stable releases.";
+"检查更新超时，请稍后重试。" = "The update check timed out. Try again later.";
+"GitHub API 请求过于频繁，请稍后重试。" = "GitHub API rate limit reached. Try again later.";
+"GitHub 返回错误（HTTP %ld）。" = "GitHub returned an error (HTTP %ld).";
+"无法连接 GitHub，请检查网络后重试。" = "Cannot connect to GitHub. Check your network and try again.";
+"无法读取 GitHub Release 信息。" = "Could not read GitHub release information.";
+"当前版本号格式无法比较。" = "The current version cannot be compared.";
+"检查更新失败，请稍后重试。" = "The update check failed. Try again later.";
+
+/* Claude Code force deletion */
+"强制移入废纸篓" = "Force Move to Trash";
+"将会话及全部关联数据强制移入废纸篓？" = "Force move the session and all associated data to Trash?";
+"此 Agent 不支持强制移入废纸篓。" = "This agent does not support forcing sessions into Trash.";
+"普通删除发现未识别的关联内容，尚未移动这些会话的数据。继续将把所列 Claude Code 会话的主 JSONL 文件和整个关联目录（包括未识别的文件及子目录）移入 macOS 废纸篓。项目文件夹不会被删除。你可以稍后在 Finder 废纸篓中恢复这些数据。" = "Normal deletion found unrecognized associated content and has not moved these sessions. Continuing will move the listed Claude Code sessions’ main JSONL files and entire associated directories, including unrecognized files and subdirectories, to macOS Trash. Project folders will not be deleted. You can restore this data later from Trash in Finder.";
+
+/* Session messages and actions */
+"%@ 会话服务当前不可用。" = "%@ session service is currently unavailable.";
+"%@ 对话服务当前不可用。" = "%@ conversation service is currently unavailable.";
+"会话已不存在，请刷新列表。" = "This session no longer exists. Refresh the list.";
+"将选中的会话及其可识别的子代理记录移入废纸篓，可在 Finder 中恢复（⌘⌫）" = "Move the selected sessions and their recognized subagent records to Trash. You can restore them in Finder (⌘⌫).";
+"已将 %ld 个所选会话移入废纸篓，%ld 项失败：\n%@" = "Moved %ld selected sessions to Trash; %ld failed:\n%@";
+"归档后的会话会显示在这里，可随时取消归档或移入废纸篓。" = "Archived sessions appear here. You can unarchive them or move them to Trash at any time.";
+"无法继续 %@ 会话。" = "Unable to continue the %@ session.";
+"正在读取 %@ 本地会话…" = "Reading local %@ sessions…";
+"此项目还没有会话，请在终端使用 %@，然后刷新会话列表。" = "This project has no sessions yet. Run %@ in Terminal, then refresh the session list.";
+"继续会话命令包含无效参数。" = "The continue-session command contains invalid arguments.";
+"继续会话缺少有效的项目文件夹。" = "Continuing a session requires a valid project folder.";
+"在当前项目新建会话（⌘N）" = "Create a new session in the current project (⌘N).";
+
+/* OpenCode projects with missing directories */
+"目录已不存在" = "Project directory is missing";
+"删除此项目关联的 OpenCode 会话和对话" = "Delete OpenCode sessions and conversations for this project";
+"永久删除此缺失目录关联的 OpenCode 会话及对话，不删除项目文件夹。" = "Permanently delete the OpenCode sessions and conversations associated with this missing directory. The project folder will not be deleted.";
+"仅从 SessioX 侧栏移除项目，不删除 OpenCode 会话或对话。" = "Remove the project from the SessioX sidebar only. OpenCode sessions and conversations will remain.";
+"永久删除项目会话" = "Permanently Delete Project Sessions";
+"永久删除“%@”的 %ld 个 OpenCode 会话？" = "Permanently delete “%@”’s %ld OpenCode sessions?";
+"项目文件夹：%@" = "Project folder: %@";
+"将删除 %ld 个当前记录的会话：" = "%ld currently recorded sessions will be deleted:";
+"另有 %ld 个会话未列出。" = "%ld more sessions are not listed.";
+"将永久删除此缺失目录关联的 OpenCode 会话记录和对话数据，并级联删除所选会话的子会话。此操作无法撤销。项目文件夹及其中的项目文件不会被删除。" = "This will permanently delete the OpenCode session records and conversation data associated with this missing directory, including child sessions of the selected sessions. This cannot be undone. The project folder and its files will not be deleted.";
+"项目目录或关联会话已变化，未执行删除。请刷新后重新确认。" = "The project directory or its associated sessions changed. Nothing was deleted. Refresh and confirm again.";
