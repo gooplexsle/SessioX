@@ -46,7 +46,7 @@ struct ContentView: View {
                 }
                 AgentSwitcher(store: store, showsCurrentAgent: true)
                     .pickerStyle(.menu)
-                    .disabled(isDeletionInteractionBlocked)
+                    .disabled(isDeletionInteractionBlocked || store.isBatchArchiving)
             }
         }
         .overlay(alignment: .bottom) {

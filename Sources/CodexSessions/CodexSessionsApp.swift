@@ -42,7 +42,7 @@ struct CodexSessionsApp: App {
             }
             CommandMenu(L10n.string("Agent")) {
                 AgentSwitcher(store: store)
-                    .disabled(store.isDeletionInteractionLocked)
+                    .disabled(store.isDeletionInteractionLocked || store.isBatchArchiving)
             }
             CommandGroup(replacing: .help) {
                 Button(L10n.string("导出诊断日志…"), systemImage: "doc.text.magnifyingglass", action: store.exportDiagnostics)

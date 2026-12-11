@@ -285,6 +285,7 @@ final class AppStore: ObservableObject {
 
     func selectAgent(_ agent: AgentID) {
         guard agent != selectedAgent, !isDeletingSession, archivingSessionID == nil,
+            !isBatchArchiving,
             !isRefreshingAfterDeletion
         else { return }
 
