@@ -365,14 +365,18 @@ final class AppStore: ObservableObject {
             if isDemo {
                 sessions = agent == .codex ? DemoData.sessions : []
             } else {
-                let sourceConnection = connectionID
-                let eventRevision = sessionEventRevision
                 let showSubagents = preferences.showSubagents
+                let sourceConnection: UUID
+                let eventRevision: Int
                 let task: Task<SessionSnapshot, Error>
                 if agent == .codex {
                     let repository = try connectedRepository()
+                    sourceConnection = connectionID
+                    eventRevision = sessionEventRevision
                     task = Task { try await repository.loadSessions(showSubagents: showSubagents) }
                 } else if let provider = agentProviderRegistry?.provider(for: agent) {
+                    sourceConnection = connectionID
+                    eventRevision = sessionEventRevision
                     task = Task { try await provider.loadSessions(showSubagents: showSubagents) }
                 } else {
                     throw AgentSessionFailure(message: L10n.string("%@ 会话服务当前不可用。", agent.displayName))
