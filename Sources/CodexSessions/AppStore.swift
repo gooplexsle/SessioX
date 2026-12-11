@@ -36,6 +36,26 @@ struct AttachedThreadDeletionDetails: Identifiable {
     var metadataErrors: [String: String] = [:]
 }
 
+private struct AgentSessionSnapshotCacheKey: Hashable {
+    let agent: AgentID
+    let showSubagents: Bool
+    let codexHomePath: String
+    let codexExecutablePath: String
+}
+
+private struct CachedAgentSessionSnapshot {
+    let sessions: [SessionRecord]
+    let warnings: [String]
+    let lastRefreshed: Date?
+    var requiresRefresh: Bool
+
+    func isFresh(at date: Date, ttl: TimeInterval) -> Bool {
+        guard !requiresRefresh, let lastRefreshed else { return false }
+        let age = date.timeIntervalSince(lastRefreshed)
+        return age >= 0 && age < ttl
+    }
+}
+
 @MainActor
 final class AppStore: ObservableObject {
     @Published private(set) var selectedAgent: AgentID = .codex
@@ -120,6 +140,9 @@ final class AppStore: ObservableObject {
     private var deletedSessionIDs: Set<String> = []
     private var sessionEventRevision = 0
     private var sessionEventOverlays: [String: SessionEventOverlay] = [:]
+    private var sessionSnapshotCache: [AgentSessionSnapshotCacheKey: CachedAgentSessionSnapshot] = [:]
+    private var activeSessionSnapshotKey: AgentSessionSnapshotCacheKey?
+    private static let sessionSnapshotCacheTTL: TimeInterval = 30
     private var deletionRecoveryBaseline: SessionDeletionBaseline?
     private var activeDeletionBaseline: SessionDeletionBaseline?
     private var activeDeletionProgress: SessionDeletionProgress?
@@ -289,6 +312,9 @@ final class AppStore: ObservableObject {
             !isRefreshingAfterDeletion
         else { return }
 
+        if let activeSessionSnapshotKey {
+            cacheActiveSessionSnapshot(for: activeSessionSnapshotKey)
+        }
         preferences.setSelectedSessionID(selectedSessionID, for: selectedAgent)
         activeSessionLoadTask?.cancel()
         activeSessionLoadTask = nil
@@ -314,6 +340,7 @@ final class AppStore: ObservableObject {
         deletedSessionIDs = []
         sessionEventOverlays = [:]
         sessionEventRevision = 0
+        activeSessionSnapshotKey = nil
         showArchivedInProject = false
         // Invalidate confirmations and notification callbacks captured for the previous agent.
         connectionID = UUID()
@@ -330,11 +357,12 @@ final class AppStore: ObservableObject {
         preferences.scope = SessionScope.all.rawValue
         preferences.selectedAgent = agent
         selectedAgent = agent
+        restoreSessionSnapshot(for: sessionSnapshotCacheKey(agent: agent, showSubagents: preferences.showSubagents))
         selectedSessionID = preferences.selectedSessionID(for: agent)
         if !selectedAgentCapabilities.contains(.toolMessages) { includeTools = false }
         savePreferences()
         refreshRevision += 1
-        Task { await refresh() }
+        Task { await refresh(force: false) }
     }
 
     func count(for scope: SessionScope) -> Int {
@@ -344,15 +372,22 @@ final class AppStore: ObservableObject {
             showSubagents: preferences.showSubagents)
     }
 
-    func refresh() async {
+    func refresh(force: Bool = true) async {
         guard !isLoading, !isMutatingSession else { return }
         if deletionRecoveryBaseline != nil {
             await refreshAfterSessionDeletion()
             return
         }
+        let agent = selectedAgent
+        let showSubagents = preferences.showSubagents
+        let snapshotKey = sessionSnapshotCacheKey(agent: agent, showSubagents: showSubagents)
+        if !force, let cached = sessionSnapshotCache[snapshotKey],
+            cached.isFresh(at: Date(), ttl: Self.sessionSnapshotCacheTTL)
+        {
+            return
+        }
         let request = UUID()
         refreshRequest = request
-        let agent = selectedAgent
         isLoading = true
         diagnostics.recordRefreshStarted(reason: "launch_or_manual", showSubagents: preferences.showSubagents)
         defer {
@@ -361,12 +396,13 @@ final class AppStore: ObservableObject {
                 activeSessionLoadTask = nil
             }
         }
+        var sourceConnection: UUID?
         do {
             if isDemo {
-                sessions = agent == .codex ? DemoData.sessions : []
+                let demoSessions = agent == .codex ? DemoData.sessions : []
+                guard refreshRequest == request, selectedAgent == agent, !Task.isCancelled else { return }
+                sessions = demoSessions
             } else {
-                let showSubagents = preferences.showSubagents
-                let sourceConnection: UUID
                 let eventRevision: Int
                 let task: Task<SessionSnapshot, Error>
                 if agent == .codex {
@@ -387,8 +423,11 @@ final class AppStore: ObservableObject {
                 } onCancel: {
                     task.cancel()
                 }
-                if agent == .codex { recordThreadListResult(snapshot, connection: sourceConnection) }
-                guard refreshRequest == request, connectionID == sourceConnection,
+                if agent == .codex, let sourceConnection {
+                    recordThreadListResult(snapshot, connection: sourceConnection)
+                }
+                guard refreshRequest == request, let sourceConnection,
+                    connectionID == sourceConnection,
                     selectedAgent == agent, !Task.isCancelled
                 else { return }
                 if agent == .codex {
@@ -403,18 +442,80 @@ final class AppStore: ObservableObject {
                 warnings = snapshot.warnings
             }
             lastRefreshed = Date()
+            activeSessionSnapshotKey = snapshotKey
             reconcileSelection()
             cancelTranscriptRequest()
             transcriptCache.removeAll()
             refreshRevision += 1
             recordSessionDiagnostics(reason: "launch_or_manual")
+            cacheActiveSessionSnapshot(for: snapshotKey, requiresRefresh: false, refreshedAt: lastRefreshed)
         } catch is CancellationError {
             diagnosticLog?.record("session.refresh.cancelled", fields: ["reason": "launch_or_manual"])
         } catch {
             diagnostics.recordRefreshFailure(error, reason: "launch_or_manual")
-            guard refreshRequest == request else { return }
+            guard refreshRequest == request, selectedAgent == agent else { return }
+            if let sourceConnection, connectionID != sourceConnection { return }
+            markSessionSnapshotStale(for: snapshotKey)
             errorMessage = error.localizedDescription
+            if activeSessionSnapshotKey == snapshotKey {
+                cacheActiveSessionSnapshot(for: snapshotKey, requiresRefresh: true)
+            }
         }
+    }
+
+    private func sessionSnapshotCacheKey(agent: AgentID, showSubagents: Bool) -> AgentSessionSnapshotCacheKey {
+        guard agent == .codex else {
+            return AgentSessionSnapshotCacheKey(
+                agent: agent, showSubagents: showSubagents, codexHomePath: "", codexExecutablePath: "")
+        }
+        return AgentSessionSnapshotCacheKey(
+            agent: agent,
+            showSubagents: showSubagents,
+            codexHomePath: codexHome.standardizedFileURL.path,
+            codexExecutablePath: preferences.codexExecutablePath.isEmpty
+                ? (resolvedExecutable() ?? "") : preferences.codexExecutablePath)
+    }
+
+    private func cacheActiveSessionSnapshot(
+        for key: AgentSessionSnapshotCacheKey, requiresRefresh: Bool? = nil, refreshedAt: Date? = nil
+    ) {
+        let existing = sessionSnapshotCache[key]
+        let snapshotDate =
+            refreshedAt ?? existing?.lastRefreshed
+            ?? (activeSessionSnapshotKey == key ? lastRefreshed : nil)
+        sessionSnapshotCache[key] = CachedAgentSessionSnapshot(
+            sessions: sessions.filter { $0.agentID == key.agent },
+            warnings: warnings,
+            lastRefreshed: snapshotDate,
+            requiresRefresh: requiresRefresh ?? existing?.requiresRefresh ?? false)
+    }
+
+    private func restoreSessionSnapshot(for key: AgentSessionSnapshotCacheKey) {
+        guard let cached = sessionSnapshotCache[key] else {
+            activeSessionSnapshotKey = nil
+            return
+        }
+        activeSessionSnapshotKey = key
+        sessions = cached.sessions
+        warnings = cached.warnings
+        lastRefreshed = cached.lastRefreshed
+        reconcileSelection()
+    }
+
+    private func markSessionSnapshotStale(for key: AgentSessionSnapshotCacheKey) {
+        if activeSessionSnapshotKey == key {
+            cacheActiveSessionSnapshot(for: key, requiresRefresh: true)
+            return
+        }
+        guard var cached = sessionSnapshotCache[key] else { return }
+        cached.requiresRefresh = true
+        sessionSnapshotCache[key] = cached
+    }
+
+    private func syncActiveSessionSnapshot(requiresRefresh: Bool = true) {
+        let key = sessionSnapshotCacheKey(agent: selectedAgent, showSubagents: preferences.showSubagents)
+        activeSessionSnapshotKey = key
+        cacheActiveSessionSnapshot(for: key, requiresRefresh: requiresRefresh)
     }
 
     private func recordThreadListResult(_ snapshot: SessionSnapshot, connection: UUID) {
@@ -963,6 +1064,7 @@ final class AppStore: ObservableObject {
         if let unknownDetail {
             let summary =
                 activeDeletionProgress?.summary(deletedIDs: deletedSessionIDs, uncertainID: deletingSessionID) ?? ""
+            syncActiveSessionSnapshot()
             presentDeletionRecovery(
                 .outcomeUnknown,
                 message: L10n.string("无法确认删除结果，请先刷新会话列表。%@%@", summary, unknownDetail))
@@ -1041,7 +1143,10 @@ final class AppStore: ObservableObject {
         rememberProjects(from: sessions)
         let favoriteIDs = preferences.favoriteSessionIDs(for: selectedAgent)
         guard sessions.contains(where: { identifiers.contains($0.id) }) || !favoriteIDs.isDisjoint(with: identifiers)
-        else { return }
+        else {
+            syncActiveSessionSnapshot()
+            return
+        }
         sessions.removeAll { identifiers.contains($0.id) }
         preferences.setFavoriteSessionIDs(favoriteIDs.subtracting(identifiers), for: selectedAgent)
         if let pendingSessionDeletion, pendingSessionDeletion.sessions.allSatisfy({ deletedSessionIDs.contains($0.id) })
@@ -1055,6 +1160,7 @@ final class AppStore: ObservableObject {
         reconcileSelection()
         persistSelection()
         refreshRevision += 1
+        syncActiveSessionSnapshot()
     }
 
     func refreshAfterSessionDeletion() async {
@@ -1139,6 +1245,12 @@ final class AppStore: ObservableObject {
         clearTranscriptHistory()
         reconcileSelection()
         persistSelection()
+        activeSessionSnapshotKey = sessionSnapshotCacheKey(
+            agent: selectedAgent, showSubagents: preferences.showSubagents)
+        if let activeSessionSnapshotKey {
+            cacheActiveSessionSnapshot(
+                for: activeSessionSnapshotKey, requiresRefresh: false, refreshedAt: lastRefreshed)
+        }
     }
 
     private func mergedSessions(from snapshot: SessionSnapshot, since eventRevision: Int) -> [SessionRecord] {
@@ -1187,6 +1299,7 @@ final class AppStore: ObservableObject {
         }
         rememberProjects(from: [current])
         reconcileSelection()
+        syncActiveSessionSnapshot()
     }
 
     private func recordArchiveEvent(id: String, archived: Bool, session: SessionRecord? = nil) {
@@ -1205,6 +1318,7 @@ final class AppStore: ObservableObject {
             rememberProjects(from: [current])
         }
         reconcileSelection()
+        syncActiveSessionSnapshot()
     }
 
     func setSessionArchived(_ session: SessionRecord, archived: Bool) async {
@@ -1303,6 +1417,7 @@ final class AppStore: ObservableObject {
                 errorMessage = L10n.string("%@会话失败：%@", action, error.localizedDescription)
             } else {
                 let detail = error is CancellationError ? L10n.string("请求已中断。") : error.localizedDescription
+                syncActiveSessionSnapshot()
                 errorMessage = L10n.string("无法确认%@结果，请先刷新会话列表。%@", action, detail)
             }
             return errorMessage
@@ -1570,6 +1685,10 @@ final class AppStore: ObservableObject {
         let reconnect =
             preferences.codexHomePath != expandedHome || preferences.codexExecutablePath != expandedExecutable
         let reload = reconnect || preferences.showSubagents != showSubagents
+        if reconnect {
+            sessionSnapshotCache = sessionSnapshotCache.filter { $0.key.agent != .codex }
+            if activeSessionSnapshotKey?.agent == .codex { activeSessionSnapshotKey = nil }
+        }
         preferences.codexHomePath = expandedHome
         preferences.codexExecutablePath = expandedExecutable
         preferences.showSubagents = showSubagents
@@ -1580,7 +1699,10 @@ final class AppStore: ObservableObject {
             transcriptRequest = UUID()
             isLoading = false
             isLoadingTranscript = false
-            sessions = []
+            if selectedAgent == .codex {
+                sessions = []
+                activeSessionSnapshotKey = nil
+            }
             transcript = Transcript(messages: [])
             warnings = []
             lastRefreshed = nil
@@ -1753,6 +1875,7 @@ final class AppStore: ObservableObject {
         repository = nil
         for index in sessions.indices { sessions[index].runtimeStatus = .unknown }
         warnings = [message]
+        if selectedAgent == .codex { syncActiveSessionSnapshot() }
         if wasDeleting || wasRecovering {
             let recovery: SessionDeletionRecovery =
                 deletionRecoveryBaseline?.outcomeUnknown == true ? .outcomeUnknown : .deletedNeedsRefresh
