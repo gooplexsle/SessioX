@@ -21,6 +21,7 @@ public enum TerminalApplication: String, Codable, CaseIterable, Identifiable, Se
 
 public struct AppPreferences: Codable, Sendable {
     public var favoriteProjects: Set<String> = []
+    public var favoriteProjectsByAgent: [String: Set<String>] = [:]
     public var favoriteSessions: Set<String> = []
     public var favoriteSessionsByAgent: [String: Set<String>] = [:]
     public var removedProjects: Set<String> = []
@@ -39,7 +40,8 @@ public struct AppPreferences: Codable, Sendable {
     public init() {}
 
     enum CodingKeys: String, CodingKey {
-        case favoriteProjects, favoriteSessions, favoriteSessionsByAgent, removedProjects, knownProjects
+        case favoriteProjects, favoriteProjectsByAgent, favoriteSessions, favoriteSessionsByAgent
+        case removedProjects, knownProjects
         case codexHomePath, codexExecutablePath
         case showSubagents, appearance, language, terminal, selectedProject, selectedSessionID
         case selectedSessionIDsByAgent, selectedAgent, scope
@@ -48,6 +50,9 @@ public struct AppPreferences: Codable, Sendable {
     public init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         favoriteProjects = try values.decodeIfPresent(Set<String>.self, forKey: .favoriteProjects) ?? []
+        favoriteProjectsByAgent =
+            try values.decodeIfPresent(
+                [String: Set<String>].self, forKey: .favoriteProjectsByAgent) ?? [:]
         favoriteSessions = try values.decodeIfPresent(Set<String>.self, forKey: .favoriteSessions) ?? []
         favoriteSessionsByAgent =
             try values.decodeIfPresent(
@@ -75,6 +80,21 @@ public struct AppPreferences: Codable, Sendable {
     public func favoriteSessionIDs(for agent: AgentID) -> Set<String> {
         if agent == .codex { return favoriteSessions.union(favoriteSessionsByAgent[agent.rawValue] ?? []) }
         return favoriteSessionsByAgent[agent.rawValue] ?? []
+    }
+
+    public func favoriteProjectPaths(for agent: AgentID) -> Set<String> {
+        let agentProjects = favoriteProjectsByAgent[agent.rawValue] ?? []
+        if agent == .codex { return favoriteProjects.union(agentProjects) }
+        return agentProjects
+    }
+
+    public mutating func setFavoriteProjectPaths(_ paths: Set<String>, for agent: AgentID) {
+        if agent == .codex {
+            favoriteProjects = paths
+            favoriteProjectsByAgent.removeValue(forKey: agent.rawValue)
+        } else {
+            favoriteProjectsByAgent[agent.rawValue] = paths
+        }
     }
 
     public mutating func setFavoriteSessionIDs(_ identifiers: Set<String>, for agent: AgentID) {

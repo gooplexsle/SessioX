@@ -241,7 +241,7 @@ final class AppStore: ObservableObject {
 
     var projects: [ProjectRecord] {
         SessionQuery.projects(
-            sessions: agentSessions, favorites: selectedAgent == .codex ? preferences.favoriteProjects : [],
+            sessions: agentSessions, favorites: preferences.favoriteProjectPaths(for: selectedAgent),
             showSubagents: preferences.showSubagents,
             knownProjects: selectedAgent == .codex ? preferences.knownProjects : []
         )
@@ -1497,12 +1497,14 @@ final class AppStore: ObservableObject {
     }
 
     func toggleProjectFavorite(_ path: String) {
-        guard selectedAgent == .codex, !isMutatingSession, !isLoading else { return }
-        if preferences.favoriteProjects.contains(path) {
-            preferences.favoriteProjects.remove(path)
+        guard !isMutatingSession, !isLoading else { return }
+        var favoritePaths = preferences.favoriteProjectPaths(for: selectedAgent)
+        if favoritePaths.contains(path) {
+            favoritePaths.remove(path)
         } else {
-            preferences.favoriteProjects.insert(path)
+            favoritePaths.insert(path)
         }
+        preferences.setFavoriteProjectPaths(favoritePaths, for: selectedAgent)
         savePreferences()
     }
 
@@ -1558,10 +1560,9 @@ final class AppStore: ObservableObject {
         let canonicalPath = ProjectPath.canonical(path)
         preferences.removedProjects = Set(preferences.removedProjects.map(ProjectPath.canonical))
         preferences.removedProjects.insert(canonicalPath)
-        preferences.favoriteProjects = Set(
-            preferences.favoriteProjects.filter {
-                ProjectPath.canonical($0) != canonicalPath
-            })
+        var favoritePaths = preferences.favoriteProjectPaths(for: selectedAgent)
+        favoritePaths = Set(favoritePaths.filter { ProjectPath.canonical($0) != canonicalPath })
+        preferences.setFavoriteProjectPaths(favoritePaths, for: selectedAgent)
         if selectedProject.map(ProjectPath.canonical) == canonicalPath {
             navigation = .scope(.all)
             preferences.selectedProject = nil

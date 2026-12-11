@@ -135,7 +135,7 @@ struct ProjectSidebar: View {
         .padding(.vertical, 6).tag(SidebarSelection.project(project.path))
         .help(project.path)
         .contextMenu {
-            let isFavorite = store.preferences.favoriteProjects.contains(project.path)
+            let isFavorite = store.preferences.favoriteProjectPaths(for: store.selectedAgent).contains(project.path)
             Button(
                 L10n.string(isFavorite ? "取消收藏" : "收藏此项目"),
                 systemImage: isFavorite ? "star.slash" : "star"

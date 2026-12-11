@@ -4,7 +4,7 @@
 <dict>
     <key>CFBundleDevelopmentRegion</key><string>zh-Hans</string>
     <key>CFBundleDisplayName</key><string>SessioX</string>
-    <key>CFBundleExecutable</key><string>CodexSessions</string>
+    <key>CFBundleExecutable</key><string>SessioX</string>
     <key>CFBundleIdentifier</key><string>local.codexsessions.app</string>
     <key>CFBundleIconFile</key><string>AppIcon.icns</string>
     <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>

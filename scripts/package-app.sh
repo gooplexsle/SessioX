@@ -87,9 +87,9 @@ ditto -c -k --sequesterRsrc --keepParent "$application_path" "$staged_archive"
 unzip -tq "$staged_archive"
 ditto -x -k "$staged_archive" "$verification_directory"
 verified_application="$verification_directory/SessioX.app"
-[[ -x "$verified_application/Contents/MacOS/CodexSessions" ]] || fail 'The ZIP did not preserve executable permissions.'
-[[ "$(stat -f '%Lp' "$verified_application/Contents/MacOS/CodexSessions")" == 755 ]] || fail 'The ZIP has unexpected executable permissions.'
-[[ "$(lipo -archs "$verified_application/Contents/MacOS/CodexSessions")" == "$architecture" ]] || fail 'The ZIP contains an unexpected architecture.'
+[[ -x "$verified_application/Contents/MacOS/SessioX" ]] || fail 'The ZIP did not preserve executable permissions.'
+[[ "$(stat -f '%Lp' "$verified_application/Contents/MacOS/SessioX")" == 755 ]] || fail 'The ZIP has unexpected executable permissions.'
+[[ "$(lipo -archs "$verified_application/Contents/MacOS/SessioX")" == "$architecture" ]] || fail 'The ZIP contains an unexpected architecture.'
 diff -qr "$application_path" "$verified_application"
 codesign --verify --deep --strict "$verified_application"
 ensure_archive_is_safe

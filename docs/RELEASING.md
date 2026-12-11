@@ -61,7 +61,7 @@ For a manual artifact inspection, for example:
 version="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' Resources/Info.plist)"
 archive="dist/SessioX-$version-arm64.zip"
 codesign --verify --deep --strict "dist/arm64/SessioX.app"
-lipo -archs "dist/arm64/SessioX.app/Contents/MacOS/CodexSessions"
+lipo -archs "dist/arm64/SessioX.app/Contents/MacOS/SessioX"
 unzip -t "$archive"
 shasum -a 256 "$archive"
 ```
