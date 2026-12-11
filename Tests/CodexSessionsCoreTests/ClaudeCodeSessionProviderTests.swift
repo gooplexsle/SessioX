@@ -30,6 +30,153 @@ final class ClaudeCodeSessionProviderTests: XCTestCase {
         XCTAssertTrue(snapshot.warnings.contains { $0.contains("无法读取的行") })
     }
 
+    func testSummaryCacheReparsesChangedFilesAndFindsAddedAndRemovedFiles() async throws {
+        let fixture = try ClaudeFixture()
+        defer { fixture.remove() }
+        let projectDirectory = try fixture.createProjectDirectory()
+        try fixture.writeTranscript(sessionID: "session-1", in: projectDirectory, lines: transcriptLines())
+        let provider = fixture.provider()
+
+        let initial = try await provider.loadSessions()
+        XCTAssertEqual(initial.sessions.map(\.id), ["session-1"])
+        XCTAssertTrue(initial.warnings.isEmpty)
+
+        // A changed fingerprint must force the cached summary to be parsed again.
+        let transcriptURL = projectDirectory.appendingPathComponent("session-1.jsonl")
+        let handle = try FileHandle(forWritingTo: transcriptURL)
+        defer { try? handle.close() }
+        try handle.seekToEnd()
+        try handle.write(contentsOf: Data("{ broken\n".utf8))
+        let changed = try await provider.loadSessions()
+        XCTAssertEqual(changed.sessions.map(\.id), ["session-1"])
+        XCTAssertTrue(changed.warnings.contains { $0.contains("无法读取的行") })
+
+        // Directory enumeration remains active even when existing files are cached.
+        try fixture.writeTranscript(sessionID: "session-2", in: projectDirectory, lines: transcriptLines())
+        let added = try await provider.loadSessions()
+        XCTAssertEqual(Set(added.sessions.map(\.id)), ["session-1", "session-2"])
+
+        try FileManager.default.removeItem(at: transcriptURL)
+        let removed = try await provider.loadSessions()
+        XCTAssertEqual(removed.sessions.map(\.id), ["session-2"])
+    }
+
+    func testMissingProjectsDirectoryClearsCacheBeforeItReappears() async throws {
+        let fixture = try ClaudeFixture()
+        defer { fixture.remove() }
+        let projectDirectory = try fixture.createProjectDirectory()
+        try fixture.writeTranscript(sessionID: "session-1", in: projectDirectory, lines: transcriptLines())
+        let transcriptURL = projectDirectory.appendingPathComponent("session-1.jsonl")
+        let originalData = try Data(contentsOf: transcriptURL)
+        let originalValues = try transcriptURL.resourceValues(forKeys: [.fileResourceIdentifierKey])
+        let originalResourceIdentifier = try XCTUnwrap(originalValues.fileResourceIdentifier as? Data)
+        let originalDate = try XCTUnwrap(
+            FileManager.default.attributesOfItem(atPath: transcriptURL.path)[.modificationDate] as? Date)
+        let provider = fixture.provider()
+
+        _ = try await provider.loadSessions()
+        let hiddenProjects = fixture.root.appendingPathComponent("projects-hidden", isDirectory: true)
+        try FileManager.default.moveItem(at: fixture.projects, to: hiddenProjects)
+        let missingProjectsSnapshot = try await provider.loadSessions()
+        XCTAssertTrue(missingProjectsSnapshot.sessions.isEmpty)
+
+        // Keep the same file identity, length, and timestamp while changing its
+        // title. The missing directory refresh must have discarded the summary.
+        let hiddenTranscript = hiddenProjects.appendingPathComponent("-tmp-claude-project", isDirectory: true)
+            .appendingPathComponent("session-1.jsonl")
+        let updatedLines = transcriptLines().map {
+            $0.replacingOccurrences(of: "First question", with: "Other question")
+        }
+        let updatedData = Data((updatedLines.joined(separator: "\n") + "\n").utf8)
+        XCTAssertEqual(updatedData.count, originalData.count)
+        let handle = try FileHandle(forWritingTo: hiddenTranscript)
+        try handle.truncate(atOffset: 0)
+        try handle.write(contentsOf: updatedData)
+        try handle.close()
+        let updatedValues = try hiddenTranscript.resourceValues(forKeys: [.fileResourceIdentifierKey])
+        XCTAssertEqual(updatedValues.fileResourceIdentifier as? Data, originalResourceIdentifier)
+        try FileManager.default.setAttributes([.modificationDate: originalDate], ofItemAtPath: hiddenTranscript.path)
+        try FileManager.default.moveItem(at: hiddenProjects, to: fixture.projects)
+
+        let restored = try await provider.loadSessions()
+        XCTAssertEqual(restored.sessions.first?.title, "Other question")
+    }
+
+    func testDeleteMetadataWriteFailureDoesNotLeaveCachedSummary() async throws {
+        let fixture = try ClaudeFixture()
+        defer { fixture.remove() }
+        let sessionID = "session-1"
+        let projectDirectory = try fixture.createProjectDirectory()
+        try fixture.writeTranscript(sessionID: sessionID, in: projectDirectory, lines: transcriptLines())
+        let transcriptURL = projectDirectory.appendingPathComponent("\(sessionID).jsonl")
+        let originalDate = try XCTUnwrap(
+            FileManager.default.attributesOfItem(atPath: transcriptURL.path)[.modificationDate] as? Date)
+        let blockedParent = fixture.root.appendingPathComponent("blocked")
+        try Data("not a directory".utf8).write(to: blockedParent)
+        let trashDirectory = fixture.trashDirectory
+        let provider = ClaudeCodeSessionProvider(
+            configDirectory: fixture.root,
+            archiveMetadataURL: blockedParent.appendingPathComponent("ClaudeCodeArchive.json"),
+            trashItem: { source in
+                try FileManager.default.moveItem(
+                    at: source,
+                    to: trashDirectory.appendingPathComponent(source.lastPathComponent))
+            })
+
+        _ = try await provider.loadSessions()
+        do {
+            try await provider.deleteSession(fixture.session(sessionID: sessionID))
+            XCTFail("Metadata persistence should fail after the transcript has been trashed")
+        } catch {
+            XCTAssertTrue(error.localizedDescription.contains("归档状态失败"))
+        }
+
+        let replacementLines = transcriptLines().map {
+            $0.replacingOccurrences(of: "First question", with: "Other question")
+        }
+        try (replacementLines.joined(separator: "\n") + "\n").write(
+            to: transcriptURL, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.modificationDate: originalDate], ofItemAtPath: transcriptURL.path)
+        let refreshed = try await provider.loadSessions()
+        XCTAssertEqual(refreshed.sessions.first?.title, "Other question")
+    }
+
+    func testTrashFailureInvalidatesSummaryWhenOutcomeMayBeUnknown() async throws {
+        let fixture = try ClaudeFixture()
+        defer { fixture.remove() }
+        let sessionID = "session-1"
+        let projectDirectory = try fixture.createProjectDirectory()
+        let lines = transcriptLines()
+        try fixture.writeTranscript(sessionID: sessionID, in: projectDirectory, lines: lines)
+        let transcriptURL = projectDirectory.appendingPathComponent("\(sessionID).jsonl")
+        let originalDate = try XCTUnwrap(
+            FileManager.default.attributesOfItem(atPath: transcriptURL.path)[.modificationDate] as? Date)
+        let provider = ClaudeCodeSessionProvider(
+            configDirectory: fixture.root,
+            archiveMetadataURL: fixture.archiveMetadataURL,
+            trashItem: { _ in throw CocoaError(.fileWriteUnknown) })
+
+        _ = try await provider.loadSessions()
+        do {
+            try await provider.deleteSession(fixture.session(sessionID: sessionID))
+            XCTFail("Trash failure should be reported")
+        } catch {
+            // The Trash API may have partially completed the operation.
+        }
+
+        // Preserve the inode, byte count, and timestamp to ensure the cache was
+        // explicitly invalidated after the uncertain Trash result.
+        let replacementLines = lines.map { $0.replacingOccurrences(of: "First question", with: "Other question") }
+        let replacementData = Data((replacementLines.joined(separator: "\n") + "\n").utf8)
+        let handle = try FileHandle(forWritingTo: transcriptURL)
+        try handle.truncate(atOffset: 0)
+        try handle.write(contentsOf: replacementData)
+        try handle.close()
+        try FileManager.default.setAttributes([.modificationDate: originalDate], ofItemAtPath: transcriptURL.path)
+        let refreshed = try await provider.loadSessions()
+        XCTAssertEqual(refreshed.sessions.first?.title, "Other question")
+    }
+
     func testTranscriptMapsPlainTextHidesToolPayloadAndAppliesLimit() async throws {
         let fixture = try ClaudeFixture()
         defer { fixture.remove() }

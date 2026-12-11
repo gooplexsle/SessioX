@@ -338,11 +338,10 @@ final class AppStore: ObservableObject {
     }
 
     func count(for scope: SessionScope) -> Int {
-        SessionQuery.filter(
+        SessionQuery.count(
             agentSessions, project: nil, scope: scope, search: "",
             favorites: preferences.favoriteSessionIDs(for: selectedAgent),
-            showSubagents: preferences.showSubagents
-        ).count
+            showSubagents: preferences.showSubagents)
     }
 
     func refresh() async {

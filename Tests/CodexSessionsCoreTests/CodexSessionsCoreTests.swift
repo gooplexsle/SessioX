@@ -95,6 +95,16 @@ final class CodexSessionsCoreTests: XCTestCase {
         XCTAssertEqual(
             SessionQuery.filter(records, project: nil, scope: .all, search: "", favorites: [], showSubagents: true)
                 .count, 2)
+        for scope in SessionScope.allCases {
+            XCTAssertEqual(
+                SessionQuery.count(
+                    records, project: main.projectPath, scope: scope, search: "", favorites: [], showSubagents: false),
+                SessionQuery.filter(
+                    records, project: main.projectPath, scope: scope, search: "", favorites: [], showSubagents: false
+                ).count,
+                "count should match filtered result for \(scope)"
+            )
+        }
     }
 
     func testPreferencesMigrateWithGhosttyDefault() throws {

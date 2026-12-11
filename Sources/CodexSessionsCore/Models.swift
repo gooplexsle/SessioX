@@ -183,6 +183,50 @@ public enum SessionSort: String, CaseIterable, Identifiable {
 }
 
 public enum SessionQuery {
+    private static func matches(
+        _ session: SessionRecord, project: String?, scope: SessionScope,
+        terms: [String], favorites: Set<String>, showSubagents: Bool, now: Date
+    ) -> Bool {
+        guard showSubagents || !session.isSubagent else { return false }
+        guard project == nil || session.projectPath == project else { return false }
+        switch scope {
+        case .all:
+            guard !session.isArchived else { return false }
+        case .recent:
+            guard !session.isArchived, session.updatedAt >= now.addingTimeInterval(-7 * 86400) else { return false }
+        case .starred:
+            guard favorites.contains(session.id) else { return false }
+        case .archived:
+            guard session.isArchived else { return false }
+        }
+        return terms.allSatisfy { term in
+            session.title.localizedStandardContains(term)
+                || session.preview.localizedStandardContains(term)
+                || session.projectPath.localizedStandardContains(term)
+                || session.branch.localizedStandardContains(term)
+                || session.id.localizedStandardContains(term)
+        }
+    }
+
+    /// Counts sessions matching the same predicates as `filter` without sorting
+    /// the result. This is used by sidebar scope badges where ordering is not
+    /// needed and avoids an otherwise unnecessary O(N log N) sort.
+    public static func count(
+        _ sessions: [SessionRecord], project: String?, scope: SessionScope,
+        search: String, favorites: Set<String>, showSubagents: Bool,
+        now: Date = Date()
+    ) -> Int {
+        let terms = search.split(whereSeparator: \.isWhitespace).map(String.init)
+        return sessions.reduce(into: 0) { count, session in
+            if matches(
+                session, project: project, scope: scope, terms: terms, favorites: favorites,
+                showSubagents: showSubagents, now: now)
+            {
+                count += 1
+            }
+        }
+    }
+
     public static func filter(
         _ sessions: [SessionRecord], project: String?, scope: SessionScope,
         search: String, favorites: Set<String>, showSubagents: Bool,
@@ -190,22 +234,9 @@ public enum SessionQuery {
     ) -> [SessionRecord] {
         let terms = search.split(whereSeparator: \.isWhitespace).map(String.init)
         return sessions.filter { session in
-            guard showSubagents || !session.isSubagent else { return false }
-            guard project == nil || session.projectPath == project else { return false }
-            switch scope {
-            case .all: guard !session.isArchived else { return false }
-            case .recent:
-                guard !session.isArchived, session.updatedAt >= now.addingTimeInterval(-7 * 86400) else { return false }
-            case .starred: guard favorites.contains(session.id) else { return false }
-            case .archived: guard session.isArchived else { return false }
-            }
-            return terms.allSatisfy { term in
-                session.title.localizedStandardContains(term)
-                    || session.preview.localizedStandardContains(term)
-                    || session.projectPath.localizedStandardContains(term)
-                    || session.branch.localizedStandardContains(term)
-                    || session.id.localizedStandardContains(term)
-            }
+            matches(
+                session, project: project, scope: scope, terms: terms, favorites: favorites,
+                showSubagents: showSubagents, now: now)
         }.sorted { left, right in
             switch sort {
             case .updated:

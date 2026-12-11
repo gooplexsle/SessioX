@@ -5,6 +5,24 @@ public actor ClaudeCodeSessionProvider: AgentSessionProvider {
     public let configDirectory: URL
     public let archiveMetadataURL: URL
     private let trashItem: @Sendable (URL) throws -> Void
+    /// Summary data is kept in memory for the lifetime of this provider. Claude's
+    /// transcript directory still gets enumerated on every refresh so newly
+    /// created and deleted sessions are observed, but unchanged JSONL files do
+    /// not need to be decoded again.
+    private var summaryCache: [String: CachedSummary] = [:]
+
+    private struct FileFingerprint: Hashable, Sendable {
+        let path: String
+        let size: Int64
+        let modificationDate: Date?
+        let resourceIdentifier: Data?
+    }
+
+    private struct CachedSummary: Sendable {
+        let fingerprint: FileFingerprint
+        let session: SessionRecord?
+        let hasMalformedLines: Bool
+    }
 
     public init(
         configDirectory: URL? = nil,
@@ -52,6 +70,7 @@ public actor ClaudeCodeSessionProvider: AgentSessionProvider {
         let projectsDirectory = configDirectory.appendingPathComponent("projects", isDirectory: true)
         var warnings: [String] = []
         guard FileManager.default.fileExists(atPath: projectsDirectory.path) else {
+            summaryCache.removeAll(keepingCapacity: true)
             return SessionSnapshot(sessions: [], source: "Claude Code local transcripts")
         }
 
@@ -71,6 +90,7 @@ public actor ClaudeCodeSessionProvider: AgentSessionProvider {
         }
 
         var sessions: [SessionRecord] = []
+        var discoveredKeys = Set<String>()
         for projectDirectory in projectDirectories {
             try Task.checkCancellation()
             let transcriptFiles: [URL]
@@ -94,7 +114,20 @@ public actor ClaudeCodeSessionProvider: AgentSessionProvider {
             for fileURL in transcriptFiles {
                 try Task.checkCancellation()
                 do {
-                    let summary = try Self.summarize(fileURL)
+                    let cacheKey = Self.cacheKey(for: fileURL)
+                    discoveredKeys.insert(cacheKey)
+                    let fingerprint = try Self.fileFingerprint(for: fileURL)
+                    let summary: CachedSummary
+                    if let cached = summaryCache[cacheKey], cached.fingerprint == fingerprint {
+                        summary = cached
+                    } else {
+                        let parsed = try Self.summarize(fileURL)
+                        summary = CachedSummary(
+                            fingerprint: fingerprint,
+                            session: parsed.session,
+                            hasMalformedLines: parsed.hasMalformedLines)
+                        summaryCache[cacheKey] = summary
+                    }
                     if var session = summary.session {
                         let identity = ArchiveIdentity(sessionID: session.id, projectPath: session.projectPath)
                         session.isArchived = archivedSessions.contains(identity)
@@ -106,6 +139,11 @@ public actor ClaudeCodeSessionProvider: AgentSessionProvider {
                 }
             }
         }
+
+        // Drop entries for files that no longer exist. This bounds memory use
+        // after a user deletes or moves a large number of sessions and avoids
+        // retaining summaries for paths outside the current transcript tree.
+        summaryCache = summaryCache.filter { discoveredKeys.contains($0.key) }
 
         var sessionsByID: [String: SessionRecord] = [:]
         for session in sessions {
@@ -231,6 +269,9 @@ public actor ClaudeCodeSessionProvider: AgentSessionProvider {
                 try trashItem(asset)
                 trashedCount += 1
             } catch {
+                // Trash may have completed the move before reporting an
+                // error. Force the next refresh to inspect the disk again.
+                summaryCache.removeValue(forKey: Self.cacheKey(for: transcriptURL))
                 let description: String
                 if asset == transcriptURL {
                     description = "Claude Code 主会话文件移入废纸篓失败"
@@ -243,6 +284,11 @@ public actor ClaudeCodeSessionProvider: AgentSessionProvider {
                 )
             }
         }
+
+        // The transcript is gone even if persisting archive metadata fails;
+        // invalidate it before attempting that second write so a recreated
+        // file cannot accidentally reuse a stale summary.
+        summaryCache.removeValue(forKey: Self.cacheKey(for: transcriptURL))
 
         do {
             try writeArchiveMetadata(metadata)
@@ -398,6 +444,23 @@ public actor ClaudeCodeSessionProvider: AgentSessionProvider {
     private static func standardized(_ url: URL) -> URL {
         let path = (url.path as NSString).expandingTildeInPath
         return URL(fileURLWithPath: path, isDirectory: true).standardizedFileURL
+    }
+
+    private static func cacheKey(for fileURL: URL) -> String {
+        fileURL.standardizedFileURL.path
+    }
+
+    private static func fileFingerprint(for fileURL: URL) throws -> FileFingerprint {
+        let values = try fileURL.resourceValues(
+            forKeys: [.fileSizeKey, .contentModificationDateKey, .fileResourceIdentifierKey])
+        return FileFingerprint(
+            path: cacheKey(for: fileURL),
+            size: Int64(values.fileSize ?? -1),
+            modificationDate: values.contentModificationDate,
+            // Foundation exposes this as an opaque value. On macOS it is
+            // normally Data; if a filesystem returns another type, the
+            // size/date fingerprint remains the portable fallback.
+            resourceIdentifier: values.fileResourceIdentifier as? Data)
     }
 
     private static func transcriptURLs(for session: SessionRecord, in configDirectory: URL) -> [URL] {
