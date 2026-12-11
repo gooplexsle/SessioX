@@ -6,7 +6,7 @@ import XCTest
 
 final class AgentSessionStoreTests: XCTestCase {
     @MainActor
-    func testDefaultStoreRegistersClaudeProviderWithoutReadingItsSessions() throws {
+    func testDefaultStoreRegistersClaudeProviderWithArchiveAndDeleteCapabilities() throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(
             "AgentSessionStoreTest-" + UUID().uuidString, isDirectory: true)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -21,11 +21,12 @@ final class AgentSessionStoreTests: XCTestCase {
 
         XCTAssertTrue(store.selectedAgentCapabilities.contains(.readSessions))
         XCTAssertTrue(store.selectedAgentCapabilities.contains(.resume))
-        XCTAssertFalse(store.selectedAgentCapabilities.contains(.delete))
+        XCTAssertTrue(store.selectedAgentCapabilities.contains(.archive))
+        XCTAssertTrue(store.selectedAgentCapabilities.contains(.delete))
     }
 
     @MainActor
-    func testClaudeFavoritesStaySeparateFromCodexAndCodexMutationsRemainUnavailable() throws {
+    func testClaudeMutationsUseProviderAndFavoritesStaySeparateFromCodex() throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(
             "AgentSessionStoreTest-" + UUID().uuidString, isDirectory: true)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -49,15 +50,16 @@ final class AgentSessionStoreTests: XCTestCase {
 
         XCTAssertEqual(store.selectedAgent, .claudeCode)
         XCTAssertTrue(store.selectedAgentCapabilities.contains(.delete))
-        XCTAssertFalse(store.canDeleteSession)
-        XCTAssertFalse(store.canArchiveSession)
+        XCTAssertTrue(store.canDeleteSession)
+        XCTAssertTrue(store.canArchiveSession)
 
         store.toggleFavorite(session)
 
         XCTAssertFalse(store.preferences.favoriteSessionIDs(for: .claudeCode).contains(session.id))
         XCTAssertEqual(store.preferences.favoriteSessionIDs(for: .codex), ["shared-id", "codex-only"])
         store.requestSessionDeletion(session)
-        XCTAssertNil(store.pendingSessionDeletion)
+        XCTAssertEqual(store.pendingSessionDeletion?.sessions.map(\.id), [session.id])
+        XCTAssertEqual(store.pendingSessionDeletion?.source, .listedSessions)
     }
 }
 

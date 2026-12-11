@@ -106,9 +106,13 @@ struct ContentView: View {
                 Button(
                     confirmation.isAttachedThread
                         ? L10n.string("永久删除附属会话")
-                        : confirmation.sessions.count > 1
-                            ? L10n.string("永久删除 %ld 个会话", confirmation.sessions.count)
-                            : L10n.string("永久删除"),
+                        : store.selectedAgent == .claudeCode
+                            ? confirmation.sessions.count > 1
+                                ? L10n.string("移入废纸篓 %ld 个会话", confirmation.sessions.count)
+                                : L10n.string("移入废纸篓")
+                            : confirmation.sessions.count > 1
+                                ? L10n.string("永久删除 %ld 个会话", confirmation.sessions.count)
+                                : L10n.string("永久删除"),
                     role: .destructive
                 ) {
                     Task { await store.confirmSessionDeletion(confirmation) }
@@ -161,6 +165,11 @@ struct ContentView: View {
     private var alertTitle: String {
         if let confirmation = store.pendingSessionDeletion {
             if confirmation.isAttachedThread { return L10n.string("永久删除此附属会话？") }
+            if store.selectedAgent == .claudeCode {
+                return confirmation.sessions.count > 1
+                    ? L10n.string("将 %ld 个 Claude Code 会话移入废纸篓？", confirmation.sessions.count)
+                    : L10n.string("将此 Claude Code 会话移入废纸篓？")
+            }
             return confirmation.sessions.count > 1
                 ? L10n.string("永久删除 %ld 个会话？", confirmation.sessions.count)
                 : L10n.string("永久删除会话？")
@@ -171,6 +180,10 @@ struct ContentView: View {
     }
 
     private func deletionConfirmationMessage(_ confirmation: SessionDeletionRequest) -> String {
+        if !confirmation.isAttachedThread, store.selectedAgent == .claudeCode {
+            return claudeCodeDeletionConfirmationMessage(confirmation)
+        }
+
         let sessions = confirmation.sessions
         guard let session = sessions.first else { return "" }
         if sessions.count > 1 {
@@ -208,6 +221,41 @@ struct ContentView: View {
             \(L10n.string("会话 ID：%@", session.id))
 
             \(L10n.string("将永久删除此会话及其派生子会话的历史记录，此操作无法撤销。项目文件不会被删除。"))\(attachedMessage)
+            """
+    }
+
+    private func claudeCodeDeletionConfirmationMessage(_ confirmation: SessionDeletionRequest) -> String {
+        let sessions = confirmation.sessions
+        guard let session = sessions.first else { return "" }
+
+        if sessions.count > 1 {
+            let titles = sessions.prefix(3).map { "• \(confirmationTitle($0, limit: 60))" }.joined(separator: "\n")
+            let remaining =
+                sessions.count > 3
+                ? "\n\(L10n.string("另有 %ld 个选中会话。", sessions.count - 3))" : ""
+            let projectPaths = Set(sessions.map(\.projectPath))
+            let projectDescription: String
+            if let projectPath = projectPaths.first, projectPaths.count == 1 {
+                projectDescription = L10n.string("项目：%@", projectPath)
+            } else {
+                projectDescription = L10n.string("范围：已归档会话（多个项目）")
+            }
+
+            return """
+                \(projectDescription)
+                \(L10n.string("已选中 %ld 个会话：", sessions.count))
+                \(titles)\(remaining)
+
+                \(L10n.string("将把选中的 Claude Code 本地会话 JSONL 文件以及（如有）已识别的子代理记录移入 macOS 废纸篓。你可以稍后在 Finder 中恢复这些文件。"))
+                """
+        }
+
+        return """
+            \(L10n.string("会话：%@", confirmationTitle(session, limit: 100)))
+            \(L10n.string("项目：%@", session.projectPath))
+            \(L10n.string("会话 ID：%@", session.id))
+
+            \(L10n.string("将把此 Claude Code 本地会话 JSONL 文件以及（如有）已识别的子代理记录移入 macOS 废纸篓。你可以稍后在 Finder 中恢复这些文件。"))
             """
     }
 

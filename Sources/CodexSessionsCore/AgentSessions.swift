@@ -74,6 +74,26 @@ public protocol AgentSessionProvider: Sendable {
     func loadSessions(showSubagents: Bool) async throws -> SessionSnapshot
     func loadTranscript(for session: SessionRecord, includeTools: Bool, limit: Int) async throws -> Transcript
     func resumeCommand(for session: SessionRecord) -> AgentResumeCommand?
+    func archiveSession(_ session: SessionRecord) async throws
+    func unarchiveSession(_ session: SessionRecord) async throws
+    func deleteSession(_ session: SessionRecord) async throws
+}
+
+public extension AgentSessionProvider {
+    func archiveSession(_ session: SessionRecord) async throws {
+        _ = session
+        throw AgentSessionFailure(message: "该 Agent 不支持归档会话。")
+    }
+
+    func unarchiveSession(_ session: SessionRecord) async throws {
+        _ = session
+        throw AgentSessionFailure(message: "该 Agent 不支持取消归档。")
+    }
+
+    func deleteSession(_ session: SessionRecord) async throws {
+        _ = session
+        throw AgentSessionFailure(message: "该 Agent 不支持删除会话。")
+    }
 }
 
 public enum AgentProviderRegistryError: LocalizedError, Equatable, Sendable {

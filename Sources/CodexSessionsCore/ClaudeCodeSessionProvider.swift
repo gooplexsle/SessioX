@@ -1,10 +1,16 @@
 import Foundation
 
-/// Reads Claude Code's local JSONL transcripts without changing them.
+/// Reads Claude Code's local JSONL transcripts and stores SessioX-only archive state.
 public actor ClaudeCodeSessionProvider: AgentSessionProvider {
     public let configDirectory: URL
+    public let archiveMetadataURL: URL
+    private let trashItem: @Sendable (URL) throws -> Void
 
-    public init(configDirectory: URL? = nil) {
+    public init(
+        configDirectory: URL? = nil,
+        archiveMetadataURL: URL? = nil,
+        trashItem: (@Sendable (URL) throws -> Void)? = nil
+    ) {
         if let configDirectory {
             self.configDirectory = Self.standardized(configDirectory)
         } else if let configured = ProcessInfo.processInfo.environment["CLAUDE_CONFIG_DIR"], !configured.isEmpty {
@@ -13,6 +19,23 @@ public actor ClaudeCodeSessionProvider: AgentSessionProvider {
             self.configDirectory = FileManager.default.homeDirectoryForCurrentUser
                 .appendingPathComponent(".claude", isDirectory: true)
         }
+        if let archiveMetadataURL {
+            self.archiveMetadataURL = Self.standardized(archiveMetadataURL)
+        } else {
+            let applicationSupport =
+                FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)
+                .first
+                ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(
+                    "Library/Application Support", isDirectory: true)
+            self.archiveMetadataURL =
+                applicationSupport
+                .appendingPathComponent("SessioX", isDirectory: true)
+                .appendingPathComponent("ClaudeCodeArchive.json")
+        }
+        self.trashItem =
+            trashItem ?? { url in
+                try FileManager.default.trashItem(at: url, resultingItemURL: nil)
+            }
     }
 
     nonisolated public var descriptor: AgentDescriptor {
@@ -20,11 +43,12 @@ public actor ClaudeCodeSessionProvider: AgentSessionProvider {
             id: .claudeCode,
             displayName: AgentID.claudeCode.displayName,
             symbol: "sparkle",
-            capabilities: [.readSessions, .viewTranscript, .resume])
+            capabilities: [.readSessions, .viewTranscript, .resume, .archive, .delete])
     }
 
     public func loadSessions(showSubagents: Bool = false) async throws -> SessionSnapshot {
         _ = showSubagents
+        let archivedSessions = try readArchiveMetadata().archivedSessions
         let projectsDirectory = configDirectory.appendingPathComponent("projects", isDirectory: true)
         var warnings: [String] = []
         guard FileManager.default.fileExists(atPath: projectsDirectory.path) else {
@@ -37,7 +61,10 @@ public actor ClaudeCodeSessionProvider: AgentSessionProvider {
                 at: projectsDirectory,
                 includingPropertiesForKeys: [.isDirectoryKey],
                 options: [.skipsHiddenFiles]
-            ).filter { (try? $0.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true }
+            ).filter {
+                let values = try? $0.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
+                return values?.isDirectory == true && values?.isSymbolicLink != true
+            }
         } catch {
             return SessionSnapshot(
                 sessions: [], warnings: ["无法读取 Claude Code 本机会话目录。"], source: "Claude Code local transcripts")
@@ -50,11 +77,13 @@ public actor ClaudeCodeSessionProvider: AgentSessionProvider {
             do {
                 transcriptFiles = try FileManager.default.contentsOfDirectory(
                     at: projectDirectory,
-                    includingPropertiesForKeys: [.isRegularFileKey, .contentModificationDateKey],
+                    includingPropertiesForKeys: [.isRegularFileKey, .isSymbolicLinkKey, .contentModificationDateKey],
                     options: [.skipsHiddenFiles]
                 ).filter {
                     $0.pathExtension.lowercased() == "jsonl"
-                        && (try? $0.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true
+                        && (try? $0.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey]).isRegularFile)
+                            == true
+                        && (try? $0.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink) != true
                         && !$0.deletingPathExtension().lastPathComponent.hasPrefix("agent-")
                 }
             } catch {
@@ -66,7 +95,11 @@ public actor ClaudeCodeSessionProvider: AgentSessionProvider {
                 try Task.checkCancellation()
                 do {
                     let summary = try Self.summarize(fileURL)
-                    if let session = summary.session { sessions.append(session) }
+                    if var session = summary.session {
+                        let identity = ArchiveIdentity(sessionID: session.id, projectPath: session.projectPath)
+                        session.isArchived = archivedSessions.contains(identity)
+                        sessions.append(session)
+                    }
                     if summary.hasMalformedLines { warnings.append("部分 Claude Code 会话记录包含无法读取的行，已跳过。") }
                 } catch {
                     warnings.append("部分 Claude Code 会话文件无法读取，已跳过。")
@@ -95,7 +128,11 @@ public actor ClaudeCodeSessionProvider: AgentSessionProvider {
             throw AgentSessionFailure(message: "该会话不属于 Claude Code。")
         }
         try Task.checkCancellation()
-        guard let fileURL = Self.transcriptURL(for: session.id, in: configDirectory) else {
+        let transcriptURLs = Self.transcriptURLs(for: session, in: configDirectory)
+        guard transcriptURLs.count == 1, let fileURL = transcriptURLs.first else {
+            if transcriptURLs.count > 1 {
+                throw AgentSessionFailure(message: "找到多个匹配的 Claude Code 会话文件，无法唯一确定对话记录。")
+            }
             throw AgentSessionFailure(message: "找不到对应的 Claude Code 本机会话文件。")
         }
 
@@ -131,27 +168,273 @@ public actor ClaudeCodeSessionProvider: AgentSessionProvider {
             workingDirectory: session.projectPath)
     }
 
+    public func archiveSession(_ session: SessionRecord) async throws {
+        let fileURL = try validatedTranscriptURL(for: session)
+        let summary = try Self.summarize(fileURL)
+        guard let actualSession = summary.session else {
+            throw AgentSessionFailure(message: "无法确认 Claude Code 会话所属的项目，未执行归档。")
+        }
+
+        var metadata = try readArchiveMetadata()
+        let identity = ArchiveIdentity(sessionID: actualSession.id, projectPath: actualSession.projectPath)
+        metadata.archivedSessions.insert(identity)
+        try writeArchiveMetadata(metadata)
+    }
+
+    public func unarchiveSession(_ session: SessionRecord) async throws {
+        let fileURL = try validatedTranscriptURL(for: session)
+        let summary = try Self.summarize(fileURL)
+        guard let actualSession = summary.session else {
+            throw AgentSessionFailure(message: "无法确认 Claude Code 会话所属的项目，未执行取消归档。")
+        }
+
+        var metadata = try readArchiveMetadata()
+        let identity = ArchiveIdentity(sessionID: actualSession.id, projectPath: actualSession.projectPath)
+        metadata.archivedSessions.remove(identity)
+        try writeArchiveMetadata(metadata)
+    }
+
+    public func deleteSession(_ session: SessionRecord) async throws {
+        let transcriptURL: URL
+        let sidecarDirectory: URL?
+        var metadata: ArchiveMetadata
+
+        do {
+            transcriptURL = try validatedTranscriptURL(for: session)
+            sidecarDirectory = try validatedSidecarDirectory(for: transcriptURL, sessionID: session.id)
+
+            let assets = (sidecarDirectory.map { [$0] } ?? []) + [transcriptURL]
+            for asset in assets {
+                if asset == transcriptURL {
+                    try Self.validateRegularNonSymlinkFile(asset)
+                } else {
+                    try Self.validateDirectory(asset)
+                }
+            }
+            metadata = try readArchiveMetadata()
+        } catch let failure as AgentSessionFailure {
+            throw failure
+        } catch {
+            throw AgentSessionFailure(
+                message: "Claude Code 删除预检失败，未执行任何删除：\(error.localizedDescription)")
+        }
+
+        metadata.archivedSessions.remove(
+            ArchiveIdentity(sessionID: session.id, projectPath: session.projectPath))
+
+        // Recycle only the exact assets that were all inspected before the first mutation.
+        let assets = (sidecarDirectory.map { [$0] } ?? []) + [transcriptURL]
+        var trashedCount = 0
+
+        for asset in assets {
+            do {
+                try trashItem(asset)
+                trashedCount += 1
+            } catch {
+                let description: String
+                if asset == transcriptURL {
+                    description = "Claude Code 主会话文件移入废纸篓失败"
+                } else {
+                    description = "Claude Code 子代理目录移入废纸篓失败"
+                }
+                throw ClaudeCodePartialMutationError(
+                    message:
+                        "\(description)：\(error.localizedDescription)。当前项目的移入结果可能未知；此前已确认移入 \(trashedCount) 项会话数据。请刷新会话列表后确认状态。"
+                )
+            }
+        }
+
+        do {
+            try writeArchiveMetadata(metadata)
+        } catch {
+            throw ClaudeCodePartialMutationError(
+                message: "会话文件已移入废纸篓，但清理 SessioX 归档状态失败：\(error.localizedDescription)")
+        }
+    }
+
+    private struct ArchiveIdentity: Codable, Hashable, Sendable {
+        let sessionID: String
+        let projectPath: String
+
+        init(sessionID: String, projectPath: String) {
+            self.sessionID = sessionID
+            self.projectPath = ProjectPath.canonical(projectPath)
+        }
+    }
+
+    private struct ArchiveMetadata: Codable, Sendable {
+        var version: Int
+        var archivedSessions: Set<ArchiveIdentity>
+
+        static let empty = Self(version: 1, archivedSessions: [])
+    }
+
+    private struct ClaudeCodePartialMutationError: LocalizedError, Sendable {
+        let message: String
+        var errorDescription: String? { message }
+    }
+
+    private func readArchiveMetadata() throws -> ArchiveMetadata {
+        guard FileManager.default.fileExists(atPath: archiveMetadataURL.path) else { return .empty }
+        do {
+            let data = try Data(contentsOf: archiveMetadataURL)
+            let metadata = try JSONDecoder().decode(ArchiveMetadata.self, from: data)
+            guard metadata.version == 1 else {
+                throw AgentSessionFailure(message: "Claude Code 归档数据版本不受支持。")
+            }
+            return metadata
+        } catch let failure as AgentSessionFailure {
+            throw failure
+        } catch {
+            throw AgentSessionFailure(message: "Claude Code 归档数据无法读取：\(error.localizedDescription)")
+        }
+    }
+
+    private func writeArchiveMetadata(_ metadata: ArchiveMetadata) throws {
+        do {
+            let parentDirectory = archiveMetadataURL.deletingLastPathComponent()
+            try FileManager.default.createDirectory(at: parentDirectory, withIntermediateDirectories: true)
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+            try encoder.encode(metadata).write(to: archiveMetadataURL, options: .atomic)
+        } catch {
+            throw AgentSessionFailure(message: "Claude Code 归档数据保存失败：\(error.localizedDescription)")
+        }
+    }
+
+    private func validatedTranscriptURL(for session: SessionRecord) throws -> URL {
+        guard session.agentID == .claudeCode else {
+            throw AgentSessionFailure(message: "该会话不属于 Claude Code。")
+        }
+        guard Self.isSafeSessionID(session.id) else {
+            throw AgentSessionFailure(message: "Claude Code 会话 ID 格式无效。")
+        }
+        let matchingTranscripts = Self.transcriptURLs(for: session, in: configDirectory)
+        guard matchingTranscripts.count == 1, let transcriptURL = matchingTranscripts.first else {
+            if matchingTranscripts.count > 1 {
+                throw AgentSessionFailure(message: "找到多个匹配的 Claude Code 会话文件，路径不唯一，未执行操作。")
+            }
+            throw AgentSessionFailure(message: "找不到与所选项目匹配的 Claude Code 本机会话文件。")
+        }
+        try Self.validateRegularNonSymlinkFile(transcriptURL)
+        guard let summary = try? Self.summarize(transcriptURL),
+            summary.session?.projectPath == ProjectPath.canonical(session.projectPath)
+        else {
+            throw AgentSessionFailure(message: "Claude Code 会话文件与所选项目不匹配，未执行操作。")
+        }
+        return transcriptURL
+    }
+
+    private func validatedSidecarDirectory(for transcriptURL: URL, sessionID: String) throws -> URL? {
+        let bucketURL = transcriptURL.deletingLastPathComponent()
+        let sessionDirectory = bucketURL.appendingPathComponent(sessionID, isDirectory: true)
+        guard FileManager.default.fileExists(atPath: sessionDirectory.path) else { return nil }
+        try Self.validateDirectory(sessionDirectory)
+
+        let sessionContents: [URL]
+        do {
+            sessionContents = try FileManager.default.contentsOfDirectory(
+                at: sessionDirectory, includingPropertiesForKeys: [.isDirectoryKey, .isSymbolicLinkKey], options: [])
+        } catch {
+            throw AgentSessionFailure(message: "无法检查 Claude Code 会话侧链目录：\(error.localizedDescription)")
+        }
+        if sessionContents.isEmpty { return nil }
+        guard sessionContents.count == 1, sessionContents[0].lastPathComponent == "subagents" else {
+            throw AgentSessionFailure(message: "Claude Code 会话侧链目录包含未知内容，未执行删除。")
+        }
+
+        let subagentsDirectory = sessionDirectory.appendingPathComponent("subagents", isDirectory: true)
+        try Self.validateDirectory(subagentsDirectory)
+        do {
+            let sidecars = try FileManager.default.contentsOfDirectory(
+                at: subagentsDirectory,
+                includingPropertiesForKeys: [.isRegularFileKey, .isSymbolicLinkKey],
+                options: [])
+            for sidecar in sidecars {
+                let values = try sidecar.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
+                guard sidecar.lastPathComponent.hasPrefix("agent-"),
+                    sidecar.lastPathComponent.count > "agent-".count + ".jsonl".count,
+                    sidecar.pathExtension == "jsonl",
+                    values.isRegularFile == true,
+                    values.isSymbolicLink != true
+                else {
+                    throw AgentSessionFailure(message: "Claude Code 子代理目录包含无法确认的内容，未执行删除。")
+                }
+            }
+            return sessionDirectory
+        } catch let failure as AgentSessionFailure {
+            throw failure
+        } catch {
+            throw AgentSessionFailure(message: "无法检查 Claude Code 子代理记录：\(error.localizedDescription)")
+        }
+    }
+
+    private static func isSafeSessionID(_ sessionID: String) -> Bool {
+        guard !sessionID.isEmpty, sessionID != ".", sessionID != "..", !sessionID.hasPrefix("agent-") else {
+            return false
+        }
+        return sessionID.unicodeScalars.allSatisfy { scalar in
+            (scalar.value >= 48 && scalar.value <= 57)
+                || (scalar.value >= 65 && scalar.value <= 90)
+                || (scalar.value >= 97 && scalar.value <= 122)
+                || scalar == "-" || scalar == "_"
+        }
+    }
+
+    private static func validateRegularNonSymlinkFile(_ url: URL) throws {
+        let values = try url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
+        guard values.isRegularFile == true, values.isSymbolicLink != true else {
+            throw AgentSessionFailure(message: "Claude Code 会话文件不是安全的普通文件，未执行操作。")
+        }
+    }
+
+    private static func validateDirectory(_ url: URL) throws {
+        let values = try url.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
+        guard values.isDirectory == true, values.isSymbolicLink != true else {
+            throw AgentSessionFailure(message: "Claude Code 会话目录不是安全的普通目录，未执行操作。")
+        }
+    }
+
     private static func standardized(_ url: URL) -> URL {
         let path = (url.path as NSString).expandingTildeInPath
         return URL(fileURLWithPath: path, isDirectory: true).standardizedFileURL
     }
 
-    private static func transcriptURL(for sessionID: String, in configDirectory: URL) -> URL? {
+    private static func transcriptURLs(for session: SessionRecord, in configDirectory: URL) -> [URL] {
+        guard isSafeSessionID(session.id) else { return [] }
         let projectsDirectory = configDirectory.appendingPathComponent("projects", isDirectory: true)
         guard
             let projectDirectories = try? FileManager.default.contentsOfDirectory(
                 at: projectsDirectory,
-                includingPropertiesForKeys: [.isDirectoryKey],
+                includingPropertiesForKeys: [.isDirectoryKey, .isSymbolicLinkKey],
                 options: [.skipsHiddenFiles]
             )
-        else { return nil }
+        else { return [] }
 
-        for projectDirectory in projectDirectories
-        where (try? projectDirectory.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true {
-            let candidate = projectDirectory.appendingPathComponent(sessionID).appendingPathExtension("jsonl")
-            if FileManager.default.isReadableFile(atPath: candidate.path) { return candidate }
+        var matches: [URL] = []
+        for projectDirectory in projectDirectories {
+            guard
+                let directoryValues = try? projectDirectory.resourceValues(
+                    forKeys: [.isDirectoryKey, .isSymbolicLinkKey]),
+                directoryValues.isDirectory == true, directoryValues.isSymbolicLink != true,
+                let files = try? FileManager.default.contentsOfDirectory(
+                    at: projectDirectory,
+                    includingPropertiesForKeys: [.isRegularFileKey, .isSymbolicLinkKey],
+                    options: [.skipsHiddenFiles])
+            else { continue }
+            for file in files
+            where file.pathExtension == "jsonl"
+                && file.deletingPathExtension().lastPathComponent == session.id
+            {
+                guard let fileValues = try? file.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey]),
+                    fileValues.isRegularFile == true, fileValues.isSymbolicLink != true,
+                    let summary = try? summarize(file).session,
+                    summary.projectPath == ProjectPath.canonical(session.projectPath)
+                else { continue }
+                matches.append(file)
+            }
         }
-        return nil
+        return matches
     }
 
     private static func summarize(_ fileURL: URL) throws -> (session: SessionRecord?, hasMalformedLines: Bool) {

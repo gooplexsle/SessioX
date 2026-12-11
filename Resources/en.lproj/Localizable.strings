@@ -62,7 +62,11 @@
 "收藏或取消收藏会话" = "Favorite or unfavorite session";
 "取消收藏" = "Unfavorite";
 "归档" = "Archive";
+"归档（%@）" = "Archive (%@)";
+"归档选中的 %lld 个会话" = "Archive %lld Selected Sessions";
 "取消归档" = "Unarchive";
+"取消归档（%@）" = "Unarchive (%@)";
+"取消归档选中的 %lld 个会话" = "Unarchive %lld Selected Sessions";
 "归档会话" = "Archive Session";
 "取消归档选中会话" = "Unarchive Selected Session";
 "归档选中会话" = "Archive Selected Session";
@@ -86,8 +90,8 @@
 "完成" = "Done";
 "结束批量选择" = "Finish Selection";
 "加入或移出批量删除选择" = "Add to or remove from bulk-delete selection";
-"选择已归档会话以批量删除" = "Select archived sessions to delete in bulk";
-"选择当前项目中的会话以批量删除" = "Select sessions in this project to delete in bulk";
+"选择已归档会话以批量操作" = "Select archived sessions for bulk actions";
+"选择当前项目中的会话以批量操作" = "Select sessions in this project for bulk actions";
 "取消" = "Cancel";
 "稍后" = "Later";
 "关闭" = "Close";
@@ -143,6 +147,7 @@
 "在 %@ 中打开" = "Open in %@";
 "删除（%@）" = "Delete (%@)";
 "删除选中的 %@ 个会话" = "Delete %@ Selected Sessions";
+"删除选中的会话；删除前会显示确认信息（⌘⌫）" = "Delete selected sessions; a confirmation appears before deletion (⌘⌫)";
 "选择会话：%@" = "Select Session: %@";
 "永久删除此会话及其派生子会话" = "Permanently delete this session and its descendant sessions";
 "显示工具调用" = "Show Tool Calls";
@@ -341,3 +346,11 @@
 "Agent" = "Agent";
 "Claude Code" = "Claude Code";
 "Claude Code 会话为只读；SessioX 暂不支持删除源记录。" = "Claude Code sessions are read-only. SessioX does not currently support deleting source records.";
+"将把选中的 Claude Code 本地会话 JSONL 文件以及（如有）已识别的子代理记录移入 macOS 废纸篓。你可以稍后在 Finder 中恢复这些文件。" = "The selected Claude Code local session JSONL files and any identified subagent records will be moved to the macOS Trash. You can restore these files later in Finder.";
+"将把此 Claude Code 本地会话 JSONL 文件以及（如有）已识别的子代理记录移入 macOS 废纸篓。你可以稍后在 Finder 中恢复这些文件。" = "This Claude Code local session JSONL file and any identified subagent records will be moved to the macOS Trash. You can restore these files later in Finder.";
+"移入废纸篓 %ld 个会话" = "Move %ld Sessions to Trash";
+"移入废纸篓" = "Move to Trash";
+"将此 Claude Code 会话移入废纸篓？" = "Move This Claude Code Session to Trash?";
+"将 %ld 个 Claude Code 会话移入废纸篓？" = "Move %ld Claude Code Sessions to Trash?";
+"会话已移入废纸篓" = "Session Moved to Trash";
+"已将 %ld 个所选会话移入废纸篓" = "Moved %ld Selected Sessions to Trash";

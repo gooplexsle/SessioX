@@ -9,6 +9,9 @@ struct SessionListView: View {
     var body: some View {
         let visibleSessions = store.visibleSessions
         let hasVisibleSessions = !visibleSessions.isEmpty
+        let batchSelectedSessions = visibleSessions.filter { store.batchSelectedSessionIDs.contains($0.id) }
+        let selectedUnarchivedCount = batchSelectedSessions.filter { !$0.isArchived }.count
+        let selectedArchivedCount = batchSelectedSessions.filter(\.isArchived).count
 
         VStack(spacing: 0) {
             VStack(alignment: .leading, spacing: 14) {
@@ -69,7 +72,10 @@ struct SessionListView: View {
                     .menuStyle(.borderlessButton).fixedSize()
                 }
                 if store.isBatchSelecting && canShowBatchSelection {
-                    batchSelectionActions(hasVisibleSessions: hasVisibleSessions)
+                    batchSelectionActions(
+                        hasVisibleSessions: hasVisibleSessions,
+                        selectedUnarchivedCount: selectedUnarchivedCount,
+                        selectedArchivedCount: selectedArchivedCount)
                 }
             }
             .fixedSize(horizontal: false, vertical: true)
@@ -94,7 +100,7 @@ struct SessionListView: View {
                         Text(
                             store.search.isEmpty
                                 ? (showingArchived
-                                    ? "归档后的会话会显示在这里，可随时取消归档或永久删除。"
+                                    ? archivedEmptyDescription
                                     : emptyAgentDescription)
                                 : "试试其他关键词，或清除搜索。")
                     }
@@ -213,8 +219,9 @@ struct SessionListView: View {
     }
 
     private var canShowBatchSelection: Bool {
-        (store.selectedProject != nil || store.scope == .archived)
-            && store.selectedAgentCapabilities.contains(.delete)
+        store.supportsBatchSelection
+            && (store.selectedAgentCapabilities.contains(.archive)
+                || store.selectedAgentCapabilities.contains(.delete))
     }
 
     private var emptyProjectDescription: String {
@@ -234,21 +241,42 @@ struct SessionListView: View {
             .replacingOccurrences(of: "Codex", with: AgentSwitcher.title(for: store.selectedAgent))
     }
 
-    private var batchSelectionHelp: String {
-        store.selectedProject == nil
-            ? L10n.string("选择已归档会话以批量删除")
-            : L10n.string("选择当前项目中的会话以批量删除")
+    private var archivedEmptyDescription: String {
+        if store.selectedAgent == .claudeCode {
+            return L10n.string("归档后的会话会显示在这里，可随时取消归档或移入废纸篓。")
+        }
+        return L10n.string("归档后的会话会显示在这里，可随时取消归档或永久删除。")
     }
 
-    private func batchSelectionActions(hasVisibleSessions: Bool) -> some View {
+    private var batchSelectionHelp: String {
+        store.selectedProject == nil
+            ? L10n.string("选择已归档会话以批量操作")
+            : L10n.string("选择当前项目中的会话以批量操作")
+    }
+
+    private func batchSelectionActions(
+        hasVisibleSessions: Bool, selectedUnarchivedCount: Int, selectedArchivedCount: Int
+    ) -> some View {
         ViewThatFits(in: .horizontal) {
             HStack(spacing: 6) {
                 batchSelectionShortcuts(hasVisibleSessions: hasVisibleSessions)
-                batchDeletionButton
+                batchArchiveButtons(
+                    selectedUnarchivedCount: selectedUnarchivedCount,
+                    selectedArchivedCount: selectedArchivedCount)
+                if store.selectedAgentCapabilities.contains(.delete) {
+                    batchDeletionButton
+                }
             }
             VStack(alignment: .leading, spacing: 8) {
-                HStack(spacing: 6) { batchSelectionShortcuts(hasVisibleSessions: hasVisibleSessions) }
-                batchDeletionButton
+                HStack(spacing: 6) {
+                    batchSelectionShortcuts(hasVisibleSessions: hasVisibleSessions)
+                    batchArchiveButtons(
+                        selectedUnarchivedCount: selectedUnarchivedCount,
+                        selectedArchivedCount: selectedArchivedCount)
+                }
+                if store.selectedAgentCapabilities.contains(.delete) {
+                    batchDeletionButton
+                }
             }
         }
         .buttonStyle(.bordered).controlSize(.small)
@@ -265,14 +293,47 @@ struct SessionListView: View {
             .disabled(!store.canBatchSelect || !hasVisibleSessions)
     }
 
+    @ViewBuilder
+    private func batchArchiveButtons(selectedUnarchivedCount: Int, selectedArchivedCount: Int) -> some View {
+        if store.selectedAgentCapabilities.contains(.archive) {
+            if selectedUnarchivedCount > 0 {
+                Button {
+                    Task { await store.setBatchSessionsArchived(archived: true) }
+                } label: {
+                    Label("归档（\(selectedUnarchivedCount.formatted())）", systemImage: "archivebox")
+                }
+                .fixedSize()
+                .disabled(!store.canBatchArchive)
+                .accessibilityLabel("归档选中的 \(selectedUnarchivedCount) 个会话")
+            }
+            if selectedArchivedCount > 0 {
+                Button {
+                    Task { await store.setBatchSessionsArchived(archived: false) }
+                } label: {
+                    Label("取消归档（\(selectedArchivedCount.formatted())）", systemImage: "tray.and.arrow.up")
+                }
+                .fixedSize()
+                .disabled(!store.canBatchArchive)
+                .accessibilityLabel("取消归档选中的 \(selectedArchivedCount) 个会话")
+            }
+        }
+    }
+
     private var batchDeletionButton: some View {
         Button(role: .destructive, action: store.requestBatchSessionDeletion) {
             Label("删除（\(store.batchSelectedSessionIDs.count.formatted())）", systemImage: "trash")
         }
         .fixedSize()
         .disabled(!store.canDeleteSession || store.batchSelectedSessionIDs.isEmpty)
-        .help("永久删除勾选的会话及其派生子会话（⌘⌫）")
+        .help(batchDeletionHelp)
         .accessibilityLabel("删除选中的 \(store.batchSelectedSessionIDs.count) 个会话")
+    }
+
+    private var batchDeletionHelp: String {
+        if store.selectedAgent == .claudeCode {
+            return L10n.string("将选中的会话及其可识别的子代理记录移入废纸篓，可在 Finder 中恢复（⌘⌫）")
+        }
+        return L10n.string("永久删除勾选的会话及其派生子会话（⌘⌫）")
     }
 
     private func operationText(for session: SessionRecord) -> String? {

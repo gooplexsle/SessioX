@@ -91,6 +91,7 @@ final class AppStore: ObservableObject {
     @Published private(set) var isLoadingAttachedThreadMetadata = false
     @Published private(set) var archivingSessionID: String?
     @Published private(set) var isRestoringSession = false
+    @Published private(set) var isBatchArchiving = false
     @Published private(set) var isBatchSelecting = false
     @Published private(set) var batchSelectedSessionIDs: Set<String> = []
     @Published private(set) var deletionProgressText: String?
@@ -115,6 +116,7 @@ final class AppStore: ObservableObject {
     private var refreshRequest = UUID()
     private var deletionRequest = UUID()
     private var archiveRequest = UUID()
+    private var batchArchiveRequest: UUID?
     private var deletedSessionIDs: Set<String> = []
     private var sessionEventRevision = 0
     private var sessionEventOverlays: [String: SessionEventOverlay] = [:]
@@ -228,21 +230,35 @@ final class AppStore: ObservableObject {
     }
     var isDeletingSession: Bool { deletingSessionID != nil }
     var isDeletionInteractionLocked: Bool { isDeletingSession || isRefreshingAfterDeletion }
-    var isMutatingSession: Bool { isDeletingSession || archivingSessionID != nil || isRefreshingAfterDeletion }
+    var isMutatingSession: Bool {
+        isDeletingSession || archivingSessionID != nil || isRefreshingAfterDeletion || isBatchArchiving
+    }
     var canDeleteSession: Bool {
-        selectedAgent == .codex && selectedAgentCapabilities.contains(.delete) && !isMutatingSession
+        selectedAgentCapabilities.contains(.delete) && !isMutatingSession
             && !isLoading && !isLaunching
     }
     var canArchiveSession: Bool {
-        selectedAgent == .codex && selectedAgentCapabilities.contains(.archive) && !isMutatingSession
+        selectedAgentCapabilities.contains(.archive) && !isMutatingSession
             && !isLoading && !isLaunching
     }
     var canAddProject: Bool {
         selectedAgent == .codex && selectedAgentCapabilities.contains(.createSession)
             && !isLoading && !isMutatingSession
     }
-    var supportsBatchSelection: Bool { selectedProject != nil || scope == .archived }
-    var canBatchSelect: Bool { supportsBatchSelection && canDeleteSession }
+    var supportsBatchSelection: Bool {
+        selectedAgent == .codex ? selectedProject != nil || scope == .archived : true
+    }
+    var canBatchSelect: Bool {
+        supportsBatchSelection
+            && !isMutatingSession && !isLoading && !isLaunching
+            && !selectedAgentCapabilities.intersection([.delete, .archive]).isEmpty
+    }
+    var canBatchDelete: Bool { canBatchSelect && canDeleteSession }
+    var canBatchArchive: Bool {
+        canBatchSelect && selectedAgentCapabilities.contains(.archive)
+            && !batchSelectedSessionIDs.isEmpty
+            && visibleSessions.contains { batchSelectedSessionIDs.contains($0.id) && $0.agentID == selectedAgent }
+    }
     var pageTitle: String { selectedProject.map { URL(fileURLWithPath: $0).lastPathComponent } ?? scope.title }
     var activeSessionCount: Int {
         agentSessions.filter { !$0.isArchived && (preferences.showSubagents || !$0.isSubagent) }.count
@@ -615,8 +631,8 @@ final class AppStore: ObservableObject {
             showToast(L10n.string("演示模式不删除真实会话"))
             return
         }
-        guard canDeleteSession, session.agentID == .codex, errorMessage == nil,
-            let current = sessions.first(where: { $0.id == session.id })
+        guard canDeleteSession, session.agentID == selectedAgent, errorMessage == nil,
+            let current = sessions.first(where: { $0.id == session.id && $0.agentID == selectedAgent })
         else { return }
         pendingSessionDeletion = SessionDeletionRequest(session: current, connectionID: connectionID)
     }
@@ -676,7 +692,8 @@ final class AppStore: ObservableObject {
     }
 
     func canDeleteAttachedThread(id: String) -> Bool {
-        guard canDeleteSession, !isLoadingAttachedThreadMetadata, isAttachedThreadDetailsPresented,
+        guard selectedAgent == .codex, canDeleteSession, !isLoadingAttachedThreadMetadata,
+            isAttachedThreadDetailsPresented,
             let details = attachedThreadDeletionDetails, details.connectionID == connectionID,
             details.blockingThreadIDs.contains(id), details.metadata[id]?.id == id,
             !deletedSessionIDs.contains(id)
@@ -751,22 +768,26 @@ final class AppStore: ObservableObject {
     }
 
     private func canConfirmSessionDeletion(_ confirmation: SessionDeletionRequest) -> Bool {
-        guard selectedAgent == .codex, confirmation.connectionID == connectionID else { return false }
+        guard selectedAgentCapabilities.contains(.delete), confirmation.connectionID == connectionID else {
+            return false
+        }
         switch confirmation.source {
         case .listedSessions:
             if confirmation.isBatch {
                 let visibleSessions = Dictionary(
-                    self.visibleSessions.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+                    self.visibleSessions.filter { $0.agentID == selectedAgent }
+                        .map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
                 return confirmation.sessions.allSatisfy { target in
                     guard let current = visibleSessions[target.id] else { return false }
                     return ThreadMetadata(session: current) == target
                 }
             }
             return confirmation.sessions.contains { target in
-                sessions.contains { $0.id == target.id && $0.agentID == .codex }
+                sessions.contains { $0.id == target.id && $0.agentID == selectedAgent }
             }
         case .inspectedAttachedThread(let detailsID):
-            guard confirmation.sessions.count == 1, let details = attachedThreadDeletionDetails,
+            guard selectedAgent == .codex, confirmation.sessions.count == 1,
+                let details = attachedThreadDeletionDetails,
                 details.id == detailsID, details.connectionID == connectionID,
                 details.blockingThreadIDs.contains(confirmation.session.id),
                 !deletedSessionIDs.contains(confirmation.session.id)
@@ -812,8 +833,10 @@ final class AppStore: ObservableObject {
             showToast(L10n.string("演示模式不删除真实会话"))
             return
         }
-        guard canBatchSelect, isBatchSelecting, errorMessage == nil else { return }
-        let targets = visibleSessions.filter { batchSelectedSessionIDs.contains($0.id) }
+        guard canBatchDelete, isBatchSelecting, errorMessage == nil else { return }
+        let targets = visibleSessions.filter {
+            batchSelectedSessionIDs.contains($0.id) && $0.agentID == selectedAgent
+        }
         guard !targets.isEmpty else { return }
         pendingSessionDeletion = SessionDeletionRequest(
             sessions: targets, connectionID: connectionID, isBatch: true, isArchivedBatch: scope == .archived)
@@ -828,13 +851,22 @@ final class AppStore: ObservableObject {
     }
 
     func confirmSessionDeletion(_ confirmation: SessionDeletionRequest) async {
-        guard !isDemo, selectedAgent == .codex, canDeleteSession, canConfirmSessionDeletion(confirmation) else {
+        guard !isDemo, canDeleteSession, canConfirmSessionDeletion(confirmation) else {
             return
         }
         pendingSessionDeletion = nil
-        let repository: SessionRepository
-        do { repository = try connectedRepository() } catch {
-            errorMessage = L10n.string("删除会话失败：%@", error.localizedDescription)
+        let agent = selectedAgent
+        var repository: SessionRepository?
+        var provider: (any AgentSessionProvider)?
+        if agent == .codex {
+            do { repository = try connectedRepository() } catch {
+                errorMessage = L10n.string("删除会话失败：%@", error.localizedDescription)
+                return
+            }
+        } else if let registeredProvider = agentProviderRegistry?.provider(for: agent) {
+            provider = registeredProvider
+        } else {
+            errorMessage = L10n.string("%@ 会话服务当前不可用。", agent.displayName)
             return
         }
         let sourceConnection = connectionID
@@ -881,7 +913,15 @@ final class AppStore: ObservableObject {
             deletionProgressText = L10n.string("正在删除 %ld/%ld", index + 1, targets.count)
             deletionAwaitingReply = true
             do {
-                try await repository.deleteSession(id: target.id)
+                if let repository {
+                    try await repository.deleteSession(id: target.id)
+                } else if let provider,
+                    let session = sessions.first(where: { $0.id == target.id && $0.agentID == agent })
+                {
+                    try await provider.deleteSession(session)
+                } else {
+                    throw AgentSessionFailure(message: L10n.string("会话已不存在，请刷新列表。"))
+                }
                 guard deletionRequest == request, connectionID == sourceConnection else { return }
                 deletionAwaitingReply = false
                 mergeDeletionBaseline(baseline)
@@ -893,7 +933,11 @@ final class AppStore: ObservableObject {
                 if deletedSessionIDs.contains(target.id) {
                     mergeDeletionBaseline(baseline)
                     alreadyDeletedCount += 1
-                } else if let failure = error as? AppServerFailure, failure.code != nil {
+                } else if error is AgentSessionFailure {
+                    failures.append("\(target.displayTitle)：\(error.localizedDescription)")
+                    activeDeletionProgress?.failures[target.id] = "\(target.displayTitle)：\(error.localizedDescription)"
+                    if confirmation.isArchivedBatch { break }
+                } else if provider == nil, let failure = error as? AppServerFailure, failure.code != nil {
                     failures.append("\(target.displayTitle)：\(error.localizedDescription)")
                     activeDeletionProgress?.failures[target.id] = "\(target.displayTitle)：\(error.localizedDescription)"
                     if let identifier = Self.blockingAttachedThreadID(from: failure),
@@ -930,23 +974,44 @@ final class AppStore: ObservableObject {
             deletionProgressText = L10n.string("正在更新会话列表")
             diagnostics.recordRefreshStarted(reason: "post_delete", showSubagents: true)
             let eventRevision = sessionEventRevision
-            let snapshot = try await repository.loadSessions(showSubagents: true)
-            recordThreadListResult(snapshot, connection: sourceConnection)
+            let snapshot = try await loadSessionSnapshot(agent: agent, showSubagents: true)
+            if agent == .codex { recordThreadListResult(snapshot, connection: sourceConnection) }
             guard deletionRequest == request, connectionID == sourceConnection else { return }
             acceptCompleteSnapshot(snapshot, since: eventRevision)
             recordSessionDiagnostics(reason: "post_delete")
             if failures.isEmpty {
-                showToast(
-                    confirmation.isAttachedThread
-                        ? L10n.string("此附属会话已永久删除，可再次删除原会话")
-                        : targets.count == 1
+                if confirmation.isAttachedThread {
+                    showToast(L10n.string("此附属会话已永久删除，可再次删除原会话"))
+                } else if agent == .codex {
+                    showToast(
+                        targets.count == 1
                             ? L10n.string("会话已永久删除")
                             : L10n.string("已删除 %ld 个所选会话", confirmedCount))
+                } else if agent == .claudeCode {
+                    showToast(
+                        targets.count == 1
+                            ? L10n.string("会话已移入废纸篓")
+                            : L10n.string("已将 %ld 个所选会话移入废纸篓", confirmedCount))
+                } else {
+                    showToast(
+                        targets.count == 1
+                            ? L10n.string("会话已永久删除")
+                            : L10n.string("已删除 %ld 个所选会话", confirmedCount))
+                }
             } else {
-                errorMessage =
-                    L10n.string(
+                if agent == .codex {
+                    errorMessage = L10n.string(
                         "已删除 %ld 个所选会话，%ld 项删除失败：\n%@",
                         confirmedCount, failures.count, failures.joined(separator: "\n"))
+                } else if agent == .claudeCode {
+                    errorMessage = L10n.string(
+                        "已将 %ld 个所选会话移入废纸篓，%ld 项失败：\n%@",
+                        confirmedCount, failures.count, failures.joined(separator: "\n"))
+                } else {
+                    errorMessage = L10n.string(
+                        "已删除 %ld 个所选会话，%ld 项删除失败：\n%@",
+                        confirmedCount, failures.count, failures.joined(separator: "\n"))
+                }
                 preserveAttachedThreadDeletionDetails(blockingAttachedThreadIDs, connectionID: sourceConnection)
             }
         } catch {
@@ -1012,11 +1077,11 @@ final class AppStore: ObservableObject {
             }
         }
         do {
-            let repository = try connectedRepository()
             let sourceConnection = connectionID
             let eventRevision = sessionEventRevision
-            let snapshot = try await repository.loadSessions(showSubagents: true)
-            recordThreadListResult(snapshot, connection: sourceConnection)
+            let agent = selectedAgent
+            let snapshot = try await loadSessionSnapshot(agent: agent, showSubagents: true)
+            if agent == .codex { recordThreadListResult(snapshot, connection: sourceConnection) }
             guard refreshRequest == request, connectionID == sourceConnection, !Task.isCancelled else { return }
             acceptCompleteSnapshot(snapshot, since: eventRevision)
             recordSessionDiagnostics(reason: "deletion_recovery")
@@ -1139,18 +1204,34 @@ final class AppStore: ObservableObject {
     }
 
     func setSessionArchived(_ session: SessionRecord, archived: Bool) async {
+        _ = await performSessionArchive(session, archived: archived, batchRequest: nil)
+    }
+
+    private func performSessionArchive(
+        _ session: SessionRecord, archived: Bool, batchRequest: UUID?
+    ) async -> String? {
         guard !isDemo else {
             showToast(L10n.string("演示模式不修改真实会话"))
-            return
+            return L10n.string("演示模式不修改真实会话")
         }
-        guard selectedAgent == .codex, session.agentID == .codex, canArchiveSession,
-            let current = sessions.first(where: { $0.id == session.id }),
+        let isAuthorizedBatch = batchRequest != nil && isBatchArchiving && batchArchiveRequest == batchRequest
+        guard session.agentID == selectedAgent, (canArchiveSession || isAuthorizedBatch),
+            let current = sessions.first(where: { $0.id == session.id && $0.agentID == selectedAgent }),
             current.isArchived != archived
-        else { return }
-        let repository: SessionRepository
-        do { repository = try connectedRepository() } catch {
-            errorMessage = error.localizedDescription
-            return
+        else { return nil }
+        let agent = selectedAgent
+        var repository: SessionRepository?
+        var provider: (any AgentSessionProvider)?
+        if agent == .codex {
+            do { repository = try connectedRepository() } catch {
+                errorMessage = error.localizedDescription
+                return error.localizedDescription
+            }
+        } else if let registeredProvider = agentProviderRegistry?.provider(for: agent) {
+            provider = registeredProvider
+        } else {
+            errorMessage = L10n.string("%@ 会话服务当前不可用。", agent.displayName)
+            return errorMessage
         }
         let sourceConnection = connectionID
         let request = UUID()
@@ -1173,13 +1254,23 @@ final class AppStore: ObservableObject {
         archiveAwaitingReply = true
         do {
             if archived {
-                try await repository.archiveSession(id: current.id)
-                guard archiveRequest == request, connectionID == sourceConnection else { return }
+                if let repository {
+                    try await repository.archiveSession(id: current.id)
+                } else if let provider {
+                    try await provider.archiveSession(current)
+                }
+                guard archiveRequest == request, connectionID == sourceConnection else { return nil }
                 archiveAwaitingReply = false
                 recordArchiveEvent(id: current.id, archived: true)
             } else {
-                let restored = try await repository.unarchiveSession(id: current.id)
-                guard archiveRequest == request, connectionID == sourceConnection else { return }
+                var restored = current
+                if let repository {
+                    restored = try await repository.unarchiveSession(id: current.id)
+                } else if let provider {
+                    try await provider.unarchiveSession(current)
+                    restored.isArchived = false
+                }
+                guard archiveRequest == request, connectionID == sourceConnection else { return nil }
                 archiveAwaitingReply = false
                 recordArchiveEvent(id: current.id, archived: false, session: restored)
             }
@@ -1187,27 +1278,76 @@ final class AppStore: ObservableObject {
             do {
                 diagnostics.recordRefreshStarted(reason: "post_archive", showSubagents: true)
                 let eventRevision = sessionEventRevision
-                let snapshot = try await repository.loadSessions(showSubagents: true)
-                recordThreadListResult(snapshot, connection: sourceConnection)
-                guard archiveRequest == request, connectionID == sourceConnection else { return }
+                let snapshot = try await loadSessionSnapshot(agent: agent, showSubagents: true)
+                if agent == .codex { recordThreadListResult(snapshot, connection: sourceConnection) }
+                guard archiveRequest == request, connectionID == sourceConnection else { return nil }
                 acceptCompleteSnapshot(snapshot, since: eventRevision)
                 recordSessionDiagnostics(reason: "post_archive")
                 showToast(L10n.string("会话已%@", action))
+                return nil
             } catch {
                 diagnostics.recordRefreshFailure(error, reason: "post_archive")
-                guard archiveRequest == request, connectionID == sourceConnection else { return }
+                guard archiveRequest == request, connectionID == sourceConnection else { return nil }
                 warnings = [L10n.string("目标会话已%@，请刷新列表以核对其他会话状态。", action)]
                 errorMessage = L10n.string("会话已%@，但列表刷新失败：%@", action, error.localizedDescription)
+                return errorMessage
             }
         } catch {
-            guard archiveRequest == request, connectionID == sourceConnection else { return }
+            guard archiveRequest == request, connectionID == sourceConnection else { return nil }
             archiveAwaitingReply = false
-            if let failure = error as? AppServerFailure, failure.code != nil {
+            if (error as? AppServerFailure)?.code != nil || error is AgentSessionFailure {
                 errorMessage = L10n.string("%@会话失败：%@", action, error.localizedDescription)
             } else {
                 let detail = error is CancellationError ? L10n.string("请求已中断。") : error.localizedDescription
                 errorMessage = L10n.string("无法确认%@结果，请先刷新会话列表。%@", action, detail)
             }
+            return errorMessage
+        }
+    }
+
+    func setBatchSessionsArchived(archived: Bool) async {
+        guard !isDemo else {
+            showToast(L10n.string("演示模式不修改真实会话"))
+            return
+        }
+        guard canBatchSelect, isBatchSelecting, selectedAgentCapabilities.contains(.archive),
+            !batchSelectedSessionIDs.isEmpty
+        else { return }
+        let targets = visibleSessions.filter {
+            batchSelectedSessionIDs.contains($0.id) && $0.agentID == selectedAgent && $0.isArchived != archived
+        }
+        guard !targets.isEmpty else { return }
+        let request = UUID()
+        batchArchiveRequest = request
+        isBatchArchiving = true
+        pendingSessionDeletion = nil
+        errorMessage = nil
+        defer {
+            if batchArchiveRequest == request {
+                batchArchiveRequest = nil
+                isBatchArchiving = false
+                refreshRevision += 1
+            }
+        }
+
+        var failures: [String] = []
+        var successCount = 0
+        for target in targets {
+            guard batchArchiveRequest == request, target.agentID == selectedAgent else { return }
+            if Task.isCancelled {
+                failures.append(L10n.string("操作已中断，尚未请求的会话保持原样。"))
+                break
+            }
+            if let failure = await performSessionArchive(target, archived: archived, batchRequest: request) {
+                failures.append("\(target.displayTitle)：\(failure)")
+            } else {
+                successCount += 1
+            }
+        }
+        if !failures.isEmpty {
+            errorMessage = failures.joined(separator: "\n")
+        } else if successCount > 0 {
+            showToast(L10n.string("会话已%@", L10n.string(archived ? "归档" : "取消归档")))
         }
     }
 
@@ -1460,6 +1600,8 @@ final class AppStore: ObservableObject {
         deletionProgressText = nil
         isBatchSelecting = false
         batchSelectedSessionIDs = []
+        isBatchArchiving = false
+        batchArchiveRequest = nil
         deletionRecoveryBaseline = nil
         activeDeletionBaseline = nil
         activeDeletionProgress = nil
@@ -1510,6 +1652,20 @@ final class AppStore: ObservableObject {
             }
         }
         return newRepository
+    }
+
+    private func loadSessionSnapshot(agent: AgentID, showSubagents: Bool) async throws -> SessionSnapshot {
+        if agent == .codex {
+            let repository = try connectedRepository()
+            return try await repository.loadSessions(showSubagents: showSubagents)
+        }
+        guard let provider = agentProviderRegistry?.provider(for: agent) else {
+            throw AgentSessionFailure(message: L10n.string("%@ 会话服务当前不可用。", agent.displayName))
+        }
+        let snapshot = try await provider.loadSessions(showSubagents: showSubagents)
+        return SessionSnapshot(
+            sessions: snapshot.sessions.filter { $0.agentID == agent },
+            warnings: snapshot.warnings, source: snapshot.source)
     }
 
     func receive(_ notification: AppServerNotification) {
@@ -1580,6 +1736,8 @@ final class AppStore: ObservableObject {
         archiveAwaitingReply = false
         isBatchSelecting = false
         batchSelectedSessionIDs = []
+        isBatchArchiving = false
+        batchArchiveRequest = nil
         cancelTranscriptRequest()
         connectionID = UUID()
         deletedSessionIDs = []
