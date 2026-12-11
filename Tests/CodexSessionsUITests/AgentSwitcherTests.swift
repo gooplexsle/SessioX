@@ -17,23 +17,19 @@ final class AgentSwitcherTests: XCTestCase {
         XCTAssertEqual(selectedAgent, .claudeCode)
     }
 
-    func testAgentIdentityNamesAndSymbolsAreDistinct() {
-        let codexTitle = AgentSwitcher.title(for: .codex)
-        let claudeTitle = AgentSwitcher.title(for: .claudeCode)
-        let codexSymbol = AgentSwitcher.symbol(for: .codex)
-        let claudeSymbol = AgentSwitcher.symbol(for: .claudeCode)
+    func testAgentIdentityNamesAndSymbolsCoverEveryAgent() {
+        let titles = AgentID.allCases.map(AgentSwitcher.title(for:))
+        let symbols = AgentID.allCases.map(AgentSwitcher.symbol(for:))
 
-        XCTAssertEqual(codexTitle, L10n.string("Codex"))
-        XCTAssertEqual(claudeTitle, L10n.string("Claude Code"))
-        XCTAssertEqual(codexSymbol, "terminal")
-        XCTAssertEqual(claudeSymbol, "sparkle")
-        XCTAssertNotEqual(codexTitle, claudeTitle)
-        XCTAssertNotEqual(codexSymbol, claudeSymbol)
+        XCTAssertEqual(titles, [L10n.string("Codex"), L10n.string("Claude Code"), L10n.string("OpenCode")])
+        XCTAssertEqual(symbols, ["terminal", "sparkle", "curlybraces"])
+        XCTAssertEqual(Set(titles).count, AgentID.allCases.count)
+        XCTAssertEqual(Set(symbols).count, AgentID.allCases.count)
     }
 
     @MainActor
     func testSessionListRendersCurrentAgentIdentity() throws {
-        for agent in [AgentID.codex, .claudeCode] {
+        for agent in AgentID.allCases {
             let fixture = try MutationFixture()
             defer { fixture.remove() }
 
@@ -41,7 +37,7 @@ final class AgentSwitcherTests: XCTestCase {
             preferences.selectedAgent = agent
             try PreferencesFile(url: fixture.preferencesURL).save(preferences)
 
-            let provider = SessionListIdentityTestProvider()
+            let provider = SessionListIdentityTestProvider(agent: agent)
             let registry = try AgentProviderRegistry(providers: [provider])
             let store = AppStore(
                 preferencesURL: fixture.preferencesURL, demo: false, agentProviderRegistry: registry)
@@ -73,9 +69,19 @@ final class AgentSwitcherTests: XCTestCase {
 }
 
 private actor SessionListIdentityTestProvider: AgentSessionProvider {
-    nonisolated let descriptor = AgentDescriptor(
-        id: .claudeCode, displayName: "Claude Code", symbol: "sparkle",
-        capabilities: [.readSessions, .viewTranscript, .resume, .archive, .delete])
+    nonisolated let descriptor: AgentDescriptor
+
+    init(agent: AgentID) {
+        let symbol: String
+        switch agent {
+        case .codex: symbol = "terminal"
+        case .claudeCode: symbol = "sparkle"
+        case .openCode: symbol = "curlybraces"
+        }
+        descriptor = AgentDescriptor(
+            id: agent, displayName: agent.displayName, symbol: symbol,
+            capabilities: [.readSessions, .viewTranscript, .resume, .archive, .delete])
+    }
 
     func loadSessions(showSubagents: Bool) async throws -> SessionSnapshot {
         _ = showSubagents

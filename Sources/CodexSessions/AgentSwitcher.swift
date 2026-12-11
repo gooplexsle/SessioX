@@ -35,6 +35,7 @@ struct AgentSwitcher: View {
         switch agent {
         case .codex: L10n.string("Codex")
         case .claudeCode: L10n.string("Claude Code")
+        case .openCode: L10n.string("OpenCode")
         }
     }
 
@@ -42,6 +43,7 @@ struct AgentSwitcher: View {
         switch agent {
         case .codex: "terminal"
         case .claudeCode: "sparkle"
+        case .openCode: "curlybraces"
         }
     }
 }

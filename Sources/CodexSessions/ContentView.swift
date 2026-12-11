@@ -162,13 +162,18 @@ struct ContentView: View {
         store.isDeletionInteractionLocked || isDeletionProgressVisible
     }
 
-    private var alertTitle: String {
+    var alertTitle: String {
         if let confirmation = store.pendingSessionDeletion {
             if confirmation.isAttachedThread { return L10n.string("永久删除此附属会话？") }
             if store.selectedAgent == .claudeCode {
                 return confirmation.sessions.count > 1
                     ? L10n.string("将 %ld 个 Claude Code 会话移入废纸篓？", confirmation.sessions.count)
                     : L10n.string("将此 Claude Code 会话移入废纸篓？")
+            }
+            if store.selectedAgent == .openCode {
+                return confirmation.sessions.count > 1
+                    ? L10n.string("永久删除 %ld 个 OpenCode 会话？", confirmation.sessions.count)
+                    : L10n.string("永久删除此 OpenCode 会话？")
             }
             return confirmation.sessions.count > 1
                 ? L10n.string("永久删除 %ld 个会话？", confirmation.sessions.count)
@@ -179,7 +184,7 @@ struct ContentView: View {
                 ? L10n.string("操作未完成") : L10n.string("附属会话阻止了删除"))
     }
 
-    private func deletionConfirmationMessage(_ confirmation: SessionDeletionRequest) -> String {
+    func deletionConfirmationMessage(_ confirmation: SessionDeletionRequest) -> String {
         if !confirmation.isAttachedThread, store.selectedAgent == .claudeCode {
             return claudeCodeDeletionConfirmationMessage(confirmation)
         }
@@ -198,6 +203,8 @@ struct ContentView: View {
             let projectPaths = Set(sessions.map(\.projectPath))
             if let projectPath = projectPaths.first, projectPaths.count == 1 {
                 projectDescription = L10n.string("项目：%@", projectPath)
+            } else if store.selectedAgent == .openCode {
+                projectDescription = L10n.string("范围：多个项目")
             } else {
                 projectDescription = L10n.string("范围：已归档会话（多个项目）")
             }
@@ -206,7 +213,9 @@ struct ContentView: View {
                 \(L10n.string("已选中 %ld 个会话：", sessions.count))
                 \(titles)\(remaining)
 
-                \(L10n.string("将永久删除这些选中会话及其派生子会话的历史记录，此操作无法撤销。项目文件不会被删除。"))
+                \(store.selectedAgent == .openCode
+                    ? L10n.string("将通过 OpenCode 永久删除这些选中会话及其子会话的历史记录，此操作无法撤销。项目文件不会被删除。")
+                    : L10n.string("将永久删除这些选中会话及其派生子会话的历史记录，此操作无法撤销。项目文件不会被删除。"))
                 """
         }
         let attachedMessage: String
@@ -220,7 +229,9 @@ struct ContentView: View {
             \(L10n.string("项目：%@", session.projectPath))
             \(L10n.string("会话 ID：%@", session.id))
 
-            \(L10n.string("将永久删除此会话及其派生子会话的历史记录，此操作无法撤销。项目文件不会被删除。"))\(attachedMessage)
+            \(store.selectedAgent == .openCode
+                ? L10n.string("将通过 OpenCode 永久删除此会话及其子会话的历史记录，此操作无法撤销。项目文件不会被删除。")
+                : L10n.string("将永久删除此会话及其派生子会话的历史记录，此操作无法撤销。项目文件不会被删除。"))\(attachedMessage)
             """
     }
 

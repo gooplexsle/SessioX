@@ -3,6 +3,7 @@ import Foundation
 public enum AgentID: String, CaseIterable, Codable, Hashable, Identifiable, Sendable {
     case codex
     case claudeCode
+    case openCode
 
     public var id: String { rawValue }
 
@@ -10,6 +11,7 @@ public enum AgentID: String, CaseIterable, Codable, Hashable, Identifiable, Send
         switch self {
         case .codex: return "Codex"
         case .claudeCode: return "Claude Code"
+        case .openCode: return "OpenCode"
         }
     }
 }

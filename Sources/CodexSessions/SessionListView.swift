@@ -104,7 +104,7 @@ struct SessionListView: View {
             if store.isLoading && store.sessions.isEmpty {
                 VStack(spacing: 14) {
                     ProgressView()
-                    Text("正在发现项目与会话…").font(.callout).foregroundStyle(.secondary)
+                    Text(loadingDescription).font(.callout).foregroundStyle(.secondary)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if !hasVisibleSessions {
@@ -192,6 +192,9 @@ struct SessionListView: View {
                                         systemImage: session.isArchived ? "tray.and.arrow.up" : "archivebox")
                                 }
                                 .disabled(!store.canArchiveSession)
+                                .help(
+                                    Self.openCodeArchiveHelp(
+                                        for: store.selectedAgent, isArchived: session.isArchived) ?? "")
                             }
                             if store.isProjectRemoved(session.projectPath) {
                                 Divider()
@@ -262,10 +265,18 @@ struct SessionListView: View {
     }
 
     private var archivedEmptyDescription: String {
+        if store.selectedAgent == .openCode {
+            return L10n.string("仅在 SessioX 中归档，不会改变 OpenCode 的会话数据。可随时取消归档。")
+        }
         if store.selectedAgent == .claudeCode {
             return L10n.string("归档后的会话会显示在这里，可随时取消归档或移入废纸篓。")
         }
         return L10n.string("归档后的会话会显示在这里，可随时取消归档或永久删除。")
+    }
+
+    private var loadingDescription: String {
+        if store.selectedAgent == .codex { return L10n.string("正在发现项目与会话…") }
+        return L10n.string("正在读取 %@ 本地会话…", AgentSwitcher.title(for: store.selectedAgent))
     }
 
     private var batchSelectionHelp: String {
@@ -324,6 +335,7 @@ struct SessionListView: View {
                 }
                 .fixedSize()
                 .disabled(!store.canBatchArchive)
+                .help(Self.openCodeBatchArchiveHelp(for: store.selectedAgent, unarchiving: false) ?? "")
                 .accessibilityLabel("归档选中的 \(selectedUnarchivedCount) 个会话")
             }
             if selectedArchivedCount > 0 {
@@ -334,6 +346,7 @@ struct SessionListView: View {
                 }
                 .fixedSize()
                 .disabled(!store.canBatchArchive)
+                .help(Self.openCodeBatchArchiveHelp(for: store.selectedAgent, unarchiving: true) ?? "")
                 .accessibilityLabel("取消归档选中的 \(selectedArchivedCount) 个会话")
             }
         }
@@ -349,11 +362,30 @@ struct SessionListView: View {
         .accessibilityLabel("删除选中的 \(store.batchSelectedSessionIDs.count) 个会话")
     }
 
-    private var batchDeletionHelp: String {
+    var batchDeletionHelp: String {
+        if store.selectedAgent == .openCode {
+            return L10n.string("OpenCode 会永久删除选中的会话以及其子会话（⌘⌫）")
+        }
         if store.selectedAgent == .claudeCode {
             return L10n.string("将选中的会话及其可识别的子代理记录移入废纸篓，可在 Finder 中恢复（⌘⌫）")
         }
         return L10n.string("永久删除勾选的会话及其派生子会话（⌘⌫）")
+    }
+
+    static func openCodeArchiveHelp(for agent: AgentID, isArchived: Bool) -> String? {
+        guard agent == .openCode else { return nil }
+        return L10n.string(
+            isArchived
+                ? "OpenCode 取消归档只更新 SessioX 本地 metadata 中此会话的记录；不会更改 OpenCode 数据，也不会自动取消子会话的归档。"
+                : "OpenCode 归档只在 SessioX 本地 metadata 中记录此会话；不会更改 OpenCode 数据，也不会自动归档子会话。")
+    }
+
+    static func openCodeBatchArchiveHelp(for agent: AgentID, unarchiving: Bool) -> String? {
+        guard agent == .openCode else { return nil }
+        return L10n.string(
+            unarchiving
+                ? "OpenCode 取消归档只更新 SessioX 本地 metadata 中所选会话的记录；不会更改 OpenCode 数据，也不会影响未选会话或未选子会话。"
+                : "OpenCode 归档只在 SessioX 本地 metadata 中逐个记录所选会话；不会更改 OpenCode 数据，也不会影响未选会话或未选子会话。")
     }
 
     private func operationText(for session: SessionRecord) -> String? {

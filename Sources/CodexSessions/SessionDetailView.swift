@@ -187,7 +187,7 @@ struct SessionDetailView: View {
                             }
                         }
                         .disabled(!store.canArchiveSession)
-                        .help(session.isArchived ? "将此会话移回项目会话列表" : "将此会话移到已归档列表")
+                        .help(Self.archiveHelp(for: store.selectedAgent, isArchived: session.isArchived))
                     }
                     if store.selectedAgentCapabilities.contains(.delete) {
                         Button(role: .destructive) {
@@ -203,7 +203,7 @@ struct SessionDetailView: View {
                             }
                         }
                         .disabled(!store.canDeleteSession)
-                        .help(store.isBatchSelecting ? "永久删除此会话及其派生子会话" : "永久删除此会话及其派生子会话（⌘⌫）")
+                        .help(Self.deletionHelp(for: store.selectedAgent, isBatchSelecting: store.isBatchSelecting))
                         .accessibilityLabel(
                             store.deletingSessionID == session.id
                                 ? L10n.string("正在删除会话") : L10n.string("删除会话")
@@ -226,6 +226,42 @@ struct SessionDetailView: View {
         .id(store.selectedSessionID)
         .environment(\.assistantAgentName, AgentSwitcher.title(for: store.selectedAgent))
     }
+
+    static func deletionHelp(for agent: AgentID, isBatchSelecting: Bool) -> String {
+        switch agent {
+        case .codex:
+            return isBatchSelecting
+                ? L10n.string("永久删除此会话及其派生子会话")
+                : L10n.string("永久删除此会话及其派生子会话（⌘⌫）")
+        case .claudeCode:
+            return L10n.string(
+                "将把此 Claude Code 本地会话 JSONL 文件以及（如有）已识别的子代理记录移入 macOS 废纸篓。你可以稍后在 Finder 中恢复这些文件。")
+        case .openCode:
+            return L10n.string("OpenCode 会永久删除此会话及其子会话（⌘⌫）")
+        }
+    }
+
+    static func archiveHelp(for agent: AgentID, isArchived: Bool) -> String {
+        if agent == .openCode {
+            return L10n.string(
+                isArchived
+                    ? "OpenCode 取消归档只更新 SessioX 本地 metadata 中此会话的记录；不会更改 OpenCode 数据，也不会自动取消子会话的归档。"
+                    : "OpenCode 归档只在 SessioX 本地 metadata 中记录此会话；不会更改 OpenCode 数据，也不会自动归档子会话。")
+        }
+        return L10n.string(isArchived ? "将此会话移回项目会话列表" : "将此会话移到已归档列表")
+    }
+
+    static func runtimeStatusHelp(for agent: AgentID) -> String {
+        switch agent {
+        case .codex:
+            return L10n.string(
+                "状态仅代表本应用连接的 Codex App Server。Ghostty 等外部终端中的会话是否正在运行，当前无法判断；未载入不代表已停止。")
+        case .claudeCode:
+            return L10n.string("SessioX 没有 Claude Code 进程运行状态来源，因此无法判断该会话是否仍在运行；未载入不代表已停止。")
+        case .openCode:
+            return L10n.string("OpenCode 本地会话数据库只记录历史，无法据此判断其他终端或进程中的会话是否仍在运行；未载入不代表已停止。")
+        }
+    }
 }
 
 private struct SessionInfoView: View {
@@ -243,8 +279,8 @@ private struct SessionInfoView: View {
             LabeledContent("最近更新") { Text(session.updatedAt.formatted(date: .abbreviated, time: .shortened)) }
             if !session.model.isEmpty { LabeledContent("模型", value: session.model) }
             if !session.branch.isEmpty { LabeledContent("Git 分支", value: session.branch) }
-            LabeledContent("当前服务状态", value: session.runtimeStatus.label)
-            Text("状态仅代表本应用连接的 Codex App Server。Ghostty 等外部终端中的会话是否正在运行，当前无法判断；未载入不代表已停止。")
+            LabeledContent("会话运行状态", value: session.runtimeStatus.label)
+            Text(SessionDetailView.runtimeStatusHelp(for: store.selectedAgent))
                 .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             Divider()
             Button("复制继续会话命令") { store.copyResumeCommand(session) }

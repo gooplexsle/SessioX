@@ -179,7 +179,7 @@ final class AppStore: ObservableObject {
         self.repository = repository
         self.agentProviderRegistry =
             agentProviderRegistry
-            ?? (try? AgentProviderRegistry(providers: [ClaudeCodeSessionProvider()]))
+            ?? (try? AgentProviderRegistry(providers: [ClaudeCodeSessionProvider(), OpenCodeSessionProvider()]))
         var startupError: Error?
         var startupErrorFields: [String: String]?
         if !isDemo {
@@ -359,6 +359,10 @@ final class AppStore: ObservableObject {
         selectedAgent = agent
         restoreSessionSnapshot(for: sessionSnapshotCacheKey(agent: agent, showSubagents: preferences.showSubagents))
         selectedSessionID = preferences.selectedSessionID(for: agent)
+        if activeSessionSnapshotKey != nil {
+            reconcileSelection()
+            preferences.setSelectedSessionID(selectedSessionID, for: agent)
+        }
         if !selectedAgentCapabilities.contains(.toolMessages) { includeTools = false }
         savePreferences()
         refreshRevision += 1
@@ -1914,14 +1918,22 @@ final class AppStore: ObservableObject {
         panel.allowedContentTypes = [.plainText]
         panel.canCreateDirectories = true
         guard panel.runModal() == .OK, !isDeletionInteractionLocked, let url = panel.url else { return }
-        var text =
-            "# \(session.displayTitle)\n\n\(L10n.string("项目"))：\(session.projectPath)\n\n\(L10n.string("会话 ID"))：\(session.id)\n\n"
-        if transcript.hasEarlierMessages { text += "> \(L10n.string("仅包含当前已加载的消息。"))\n\n" }
-        text += transcript.messages.map { "## \($0.role.label)\n\n\($0.text)" }.joined(separator: "\n\n---\n\n")
+        let text = Self.exportedTranscriptMarkdown(session: session, transcript: transcript)
         do {
             try text.write(to: url, atomically: true, encoding: .utf8)
             showToast(L10n.string("对话已导出"))
         } catch { errorMessage = L10n.string("导出失败：%@", error.localizedDescription) }
+    }
+
+    static func exportedTranscriptMarkdown(session: SessionRecord, transcript: Transcript) -> String {
+        var text =
+            "# \(session.displayTitle)\n\n\(L10n.string("项目"))：\(session.projectPath)\n\n\(L10n.string("会话 ID"))：\(session.id)\n\n"
+        if transcript.hasEarlierMessages { text += "> \(L10n.string("仅包含当前已加载的消息。"))\n\n" }
+        text += transcript.messages.map { message in
+            let role = message.role == .assistant ? AgentSwitcher.title(for: session.agentID) : message.role.label
+            return "## \(role)\n\n\(message.text)"
+        }.joined(separator: "\n\n---\n\n")
+        return text
     }
 
     func exportDiagnostics() {

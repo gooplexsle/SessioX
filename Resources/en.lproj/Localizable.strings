@@ -177,6 +177,9 @@
 "继续展开（剩余 %@ 字）" = "Expand ( %@ characters remaining)";
 "状态仅代表本应用连接的 Codex App Server。Ghostty 等外部终端中的会话是否正在运行，当前无法判断；未载入不代表已停止。" = "Status reflects only the Codex App Server connection used by this app. SessioX cannot determine whether sessions in Ghostty or other external terminals are running; not loaded does not mean stopped.";
 "当前服务状态" = "Current Server Status";
+"会话运行状态" = "Session Runtime Status";
+"SessioX 没有 Claude Code 进程运行状态来源，因此无法判断该会话是否仍在运行；未载入不代表已停止。" = "SessioX has no source for Claude Code process status, so it cannot tell whether this session is still running; not loaded does not mean stopped.";
+"OpenCode 本地会话数据库只记录历史，无法据此判断其他终端或进程中的会话是否仍在运行；未载入不代表已停止。" = "The local OpenCode session database records history only, so it cannot show whether a session is still running in another terminal or process; not loaded does not mean stopped.";
 "演示数据 · 不会读取或启动你的真实会话" = "Demo data · Your real sessions are not read or started";
 "正在读取对话…" = "Loading transcript…";
 "正在加载…" = "Loading…";
@@ -354,3 +357,17 @@
 "将 %ld 个 Claude Code 会话移入废纸篓？" = "Move %ld Claude Code Sessions to Trash?";
 "会话已移入废纸篓" = "Session Moved to Trash";
 "已将 %ld 个所选会话移入废纸篓" = "Moved %ld Selected Sessions to Trash";
+"OpenCode" = "OpenCode";
+"正在读取 OpenCode 本地会话…" = "Reading local OpenCode sessions…";
+"范围：多个项目" = "Scope: multiple projects";
+"永久删除 %ld 个 OpenCode 会话？" = "Permanently Delete %ld OpenCode Sessions?";
+"永久删除此 OpenCode 会话？" = "Permanently Delete This OpenCode Session?";
+"将通过 OpenCode 永久删除这些选中会话及其子会话的历史记录，此操作无法撤销。项目文件不会被删除。" = "OpenCode will permanently delete the selected sessions and their child sessions. This cannot be undone. Project files will not be deleted.";
+"将通过 OpenCode 永久删除此会话及其子会话的历史记录，此操作无法撤销。项目文件不会被删除。" = "OpenCode will permanently delete this session and its child sessions. This cannot be undone. Project files will not be deleted.";
+"仅在 SessioX 中归档，不会改变 OpenCode 的会话数据。可随时取消归档。" = "Archiving is stored only in SessioX and does not change OpenCode session data. You can unarchive sessions at any time.";
+"OpenCode 会永久删除选中的会话以及其子会话（⌘⌫）" = "OpenCode permanently deletes selected sessions and their child sessions (⌘⌫)";
+"OpenCode 会永久删除此会话及其子会话（⌘⌫）" = "OpenCode permanently deletes this session and its child sessions (⌘⌫)";
+"OpenCode 归档只在 SessioX 本地 metadata 中记录此会话；不会更改 OpenCode 数据，也不会自动归档子会话。" = "OpenCode archiving records only this session in SessioX local metadata. It does not change OpenCode data or archive child sessions automatically.";
+"OpenCode 取消归档只更新 SessioX 本地 metadata 中此会话的记录；不会更改 OpenCode 数据，也不会自动取消子会话的归档。" = "OpenCode unarchiving updates only this session's SessioX local metadata. It does not change OpenCode data or unarchive child sessions automatically.";
+"OpenCode 归档只在 SessioX 本地 metadata 中逐个记录所选会话；不会更改 OpenCode 数据，也不会影响未选会话或未选子会话。" = "OpenCode archiving records each selected session in SessioX local metadata. It does not change OpenCode data or affect unselected sessions or child sessions.";
+"OpenCode 取消归档只更新 SessioX 本地 metadata 中所选会话的记录；不会更改 OpenCode 数据，也不会影响未选会话或未选子会话。" = "OpenCode unarchiving updates the selected sessions' SessioX local metadata. It does not change OpenCode data or affect unselected sessions or child sessions.";
