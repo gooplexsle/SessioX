@@ -38,5 +38,5 @@ jobs:
           codesign --verify --deep --strict dist/SessioX.app
           cmp Resources/Info.plist dist/SessioX.app/Contents/Info.plist
           cmp Resources/AppIcon.icns dist/SessioX.app/Contents/Resources/AppIcon.icns
-          test "$(lipo -archs dist/SessioX.app/Contents/MacOS/CodexSessions)" = "$(uname -m)"
+          test "$(lipo -archs dist/SessioX.app/Contents/MacOS/SessioX)" = "$(uname -m)"
           git diff --exit-code

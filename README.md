@@ -8,7 +8,7 @@ A native macOS app for organizing Codex, Claude Code, and OpenCode sessions by p
 
 ![CI](https://github.com/gooplexsle/SessioX/actions/workflows/ci.yml/badge.svg) ![Latest Release](https://img.shields.io/github/v/release/gooplexsle/SessioX) ![GitHub downloads](https://img.shields.io/github/downloads/gooplexsle/SessioX/total) ![GitHub stars](https://img.shields.io/github/stars/gooplexsle/SessioX?style=social) ![macOS](https://img.shields.io/badge/macOS-14%2B-000000?logo=apple&logoColor=white) ![Swift](https://img.shields.io/badge/Swift-6.0-orange?logo=swift&logoColor=white) ![License](https://img.shields.io/badge/license-MIT-green)
 
-Version **0.0.3 (build 3)**. Choose System, English, or Simplified Chinese in Settings; language changes take effect immediately. System follows the preferred language configured in macOS, falling back to Simplified Chinese for unsupported languages. Session content, project paths, and underlying system or agent error messages remain in their original language. [Release](https://github.com/gooplexsle/SessioX/releases/latest) · [CI workflow](.github/workflows/ci.yml) · [Build packages workflow](.github/workflows/build-packages.yml)
+Version **0.0.4 (build 4)**. Choose System, English, or Simplified Chinese in Settings; language changes take effect immediately. System follows the preferred language configured in macOS, falling back to Simplified Chinese for unsupported languages. Session content, project paths, and underlying system or agent error messages remain in their original language. [Release](https://github.com/gooplexsle/SessioX/releases/latest) · [CI workflow](.github/workflows/ci.yml) · [Build packages workflow](.github/workflows/build-packages.yml)
 
 ## Features
 
