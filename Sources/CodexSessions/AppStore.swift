@@ -403,6 +403,13 @@ final class AppStore: ObservableObject {
         {
             return
         }
+        let priorCodexSnapshot: SessionSnapshot? = {
+            guard agent == .codex, activeSessionSnapshotKey == snapshotKey else { return nil }
+            let priorSessions = sessions.filter { $0.agentID == .codex }
+            guard !priorSessions.isEmpty else { return nil }
+            return SessionSnapshot(sessions: priorSessions, warnings: warnings, source: "cached")
+        }()
+        let priorCodexRefreshedAt = priorCodexSnapshot == nil ? nil : lastRefreshed
         let request = UUID()
         refreshRequest = request
         isLoading = true
@@ -415,6 +422,7 @@ final class AppStore: ObservableObject {
         }
         var sourceConnection: UUID?
         var codexReturnedNoSessions = false
+        var retainedPriorCodexSnapshot = false
         do {
             if isDemo {
                 let demoSessions = agent == .codex ? DemoData.sessions : []
@@ -453,14 +461,46 @@ final class AppStore: ObservableObject {
                         sessions: snapshot.sessions.filter { $0.agentID == .codex },
                         warnings: snapshot.warnings, source: snapshot.source)
                     codexReturnedNoSessions = codexSnapshot.sessions.isEmpty
-                    sessions = mergedSessions(from: codexSnapshot, since: eventRevision)
+                    if !force, codexSnapshot.sessions.isEmpty, let priorCodexSnapshot {
+                        let retainedSnapshot = SessionSnapshot(
+                            sessions: priorCodexSnapshot.sessions,
+                            warnings: priorCodexSnapshot.warnings,
+                            source: priorCodexSnapshot.source)
+                        sessions = mergedSessions(from: retainedSnapshot, since: eventRevision)
+                        var retainedWarnings = priorCodexSnapshot.warnings
+                        for warning in snapshot.warnings {
+                            if !retainedWarnings.contains(warning) { retainedWarnings.append(warning) }
+                        }
+                        let emptyRefreshWarning: String
+                        if preferences.language.locale.identifier.lowercased().hasPrefix("zh") {
+                            emptyRefreshWarning = "Codex 自动刷新返回空列表，暂时保留上次会话。请手动刷新确认。"
+                        } else {
+                            emptyRefreshWarning =
+                                "Codex returned an empty list during automatic refresh. The last known sessions remain visible; refresh manually to confirm."
+                        }
+                        if !retainedWarnings.contains(emptyRefreshWarning) {
+                            retainedWarnings.append(emptyRefreshWarning)
+                        }
+                        warnings = retainedWarnings
+                        lastRefreshed = priorCodexRefreshedAt
+                        retainedPriorCodexSnapshot = true
+                        diagnosticLog?.record(
+                            "session.refresh.empty_retained",
+                            fields: [
+                                "agent_id": AgentID.codex.rawValue,
+                                "retained_count": String(sessions.count),
+                            ])
+                    } else {
+                        sessions = mergedSessions(from: codexSnapshot, since: eventRevision)
+                        warnings = snapshot.warnings
+                    }
                     rememberProjects(from: sessions)
                 } else {
                     sessions = snapshot.sessions.filter { $0.agentID == agent }
+                    warnings = snapshot.warnings
                 }
-                warnings = snapshot.warnings
             }
-            lastRefreshed = Date()
+            if !retainedPriorCodexSnapshot { lastRefreshed = Date() }
             activeSessionSnapshotKey = snapshotKey
             reconcileSelection()
             cancelTranscriptRequest()

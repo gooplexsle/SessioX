@@ -156,6 +156,84 @@ final class AgentSessionSnapshotCacheTests: XCTestCase {
     }
 
     @MainActor
+    func testSoftEmptyCodexRefreshKeepsLastKnownSessionsUntilManualRefresh() async throws {
+        let fixture = try SnapshotCacheFixture()
+        defer { fixture.remove() }
+
+        let projectPath = ProjectPath.canonical(fixture.directory.path)
+        let codexClient = SnapshotCacheCodexClient(
+            threads: [codexThread("initial-codex-session", cwd: projectPath)],
+            subsequentActiveResponses: [[], [], []], suspendedActiveLoadIndices: [1])
+        let claudeProvider = SnapshotCacheClaudeProvider(
+            sessions: [claudeSession("cached-claude-session", directory: fixture.directory)])
+        let registry = try AgentProviderRegistry(providers: [claudeProvider])
+        let store = AppStore(
+            repository: SessionRepository(client: codexClient), preferencesURL: fixture.preferencesURL,
+            demo: false, agentProviderRegistry: registry)
+
+        await store.refresh()
+        XCTAssertEqual(store.sessions.map(\.id), ["initial-codex-session"])
+        let initialRefreshDate = try XCTUnwrap(store.lastRefreshed)
+
+        store.receive(
+            AppServerNotification(
+                method: "thread/started",
+                params: .object(["thread": codexThread("pre-switch-session", cwd: projectPath)])))
+        XCTAssertTrue(store.sessions.contains { $0.id == "pre-switch-session" })
+
+        store.selectAgent(.claudeCode)
+        await waitForSessions(store, agent: .claudeCode, sessionIDs: ["cached-claude-session"])
+        store.selectAgent(.codex)
+
+        for _ in 0..<200 {
+            if await codexClient.activeLoadCount() >= 2 { break }
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertTrue(store.isLoading, "The soft Codex refresh should be waiting for its empty response")
+        store.receive(
+            AppServerNotification(
+                method: "thread/started",
+                params: .object(["thread": codexThread("during-refresh-session", cwd: projectPath)])))
+        await codexClient.releaseActiveLoad(1)
+
+        for _ in 0..<200 {
+            if !store.isLoading, store.warnings.contains(where: Self.isSoftEmptyWarning) { break }
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+
+        XCTAssertFalse(store.isLoading)
+        XCTAssertEqual(
+            Set(store.sessions.map(\.id)),
+            Set(["initial-codex-session", "pre-switch-session", "during-refresh-session"]),
+            "A soft empty response should keep the last snapshot and replay events received during refresh")
+        XCTAssertEqual(store.lastRefreshed, initialRefreshDate)
+        XCTAssertTrue(store.warnings.contains(where: Self.isSoftEmptyWarning))
+        XCTAssertEqual(store.projects.first?.sessionCount, 3)
+
+        store.selectAgent(.claudeCode)
+        await waitForSessions(store, agent: .claudeCode, sessionIDs: ["cached-claude-session"])
+        store.selectAgent(.codex)
+        for _ in 0..<200 {
+            if await codexClient.activeLoadCount() >= 3, !store.isLoading { break }
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+        let loadCountAfterSecondSwitch = await codexClient.activeLoadCount()
+        XCTAssertEqual(
+            loadCountAfterSecondSwitch, 3,
+            "The retained snapshot must remain stale so switching back requests Codex again")
+        XCTAssertEqual(store.lastRefreshed, initialRefreshDate)
+        XCTAssertEqual(store.projects.first?.sessionCount, 3)
+
+        await store.refresh()
+        let loadCountAfterManualRefresh = await codexClient.activeLoadCount()
+        XCTAssertEqual(loadCountAfterManualRefresh, 4)
+        XCTAssertTrue(store.sessions.isEmpty, "A manual refresh should accept a confirmed empty response")
+        XCTAssertGreaterThan(try XCTUnwrap(store.lastRefreshed), initialRefreshDate)
+        XCTAssertFalse(store.warnings.contains(where: Self.isSoftEmptyWarning))
+        await store.shutdown()
+    }
+
+    @MainActor
     private func waitForSessions(
         _ store: AppStore, agent: AgentID, sessionIDs: [String],
         file: StaticString = #filePath, line: UInt = #line
@@ -185,6 +263,10 @@ final class AgentSessionSnapshotCacheTests: XCTestCase {
 
     private func allowScheduledAgentRefreshesToSettle() async {
         try? await Task.sleep(for: .milliseconds(100))
+    }
+
+    private static func isSoftEmptyWarning(_ warning: String) -> Bool {
+        warning.localizedCaseInsensitiveContains("empty list") || warning.contains("空列表")
     }
 
     private func codexThread(_ id: String, cwd: String) -> JSONValue {
@@ -218,10 +300,16 @@ private struct SnapshotCacheFixture {
 
 private actor SnapshotCacheCodexClient: AppServerRequesting {
     private let activeResponses: [[JSONValue]]
+    private let suspendedActiveLoadIndices: Set<Int>
+    private var suspendedActiveLoads: [Int: CheckedContinuation<Void, Never>] = [:]
     private var activeLoads = 0
 
-    init(threads: [JSONValue], subsequentActiveResponses: [[JSONValue]] = []) {
+    init(
+        threads: [JSONValue], subsequentActiveResponses: [[JSONValue]] = [],
+        suspendedActiveLoadIndices: Set<Int> = []
+    ) {
         activeResponses = [threads] + subsequentActiveResponses
+        self.suspendedActiveLoadIndices = suspendedActiveLoadIndices
     }
 
     func request(method: String, params: JSONValue) async throws -> JSONValue {
@@ -230,12 +318,22 @@ private actor SnapshotCacheCodexClient: AppServerRequesting {
         }
         let archived = params["archived"] == .bool(true)
         if archived { return .object(["data": .array([]), "nextCursor": .null]) }
-        let index = min(activeLoads, activeResponses.count - 1)
+        let requestIndex = activeLoads
         activeLoads += 1
-        return .object(["data": .array(activeResponses[index]), "nextCursor": .null])
+        if suspendedActiveLoadIndices.contains(requestIndex) {
+            await withCheckedContinuation { continuation in
+                suspendedActiveLoads[requestIndex] = continuation
+            }
+        }
+        let responseIndex = min(requestIndex, activeResponses.count - 1)
+        return .object(["data": .array(activeResponses[responseIndex]), "nextCursor": .null])
     }
 
     func activeLoadCount() -> Int { activeLoads }
+
+    func releaseActiveLoad(_ index: Int) {
+        suspendedActiveLoads.removeValue(forKey: index)?.resume()
+    }
 }
 
 private actor SnapshotCacheClaudeProvider: AgentSessionProvider {
