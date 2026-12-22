@@ -8,7 +8,7 @@ macOS 原生会话管理工具，可按项目文件夹整理 Codex、Claude Code
 
 ![CI](https://github.com/gooplexsle/SessioX/actions/workflows/ci.yml/badge.svg) ![最新版本](https://img.shields.io/github/v/release/gooplexsle/SessioX) ![GitHub 下载量](https://img.shields.io/github/downloads/gooplexsle/SessioX/total) ![GitHub Stars](https://img.shields.io/github/stars/gooplexsle/SessioX?style=social) ![macOS](https://img.shields.io/badge/macOS-14%2B-000000?logo=apple&logoColor=white) ![Swift](https://img.shields.io/badge/Swift-6.0-orange?logo=swift&logoColor=white) ![许可证](https://img.shields.io/badge/license-MIT-green)
 
-版本 **0.0.4（构建 4）**。可在设置中选择“跟随系统”、English 或简体中文，切换后立即生效。“跟随系统”使用 macOS 的首选语言；如果首选语言不在支持范围内，则回退为简体中文。会话正文、项目路径以及底层系统或 agent 错误信息保留其原始语言。[发行版](https://github.com/gooplexsle/SessioX/releases/latest) · [CI 工作流](.github/workflows/ci.yml) · [打包工作流](.github/workflows/build-packages.yml)
+版本 **0.0.5（构建 5）**。可在设置中选择“跟随系统”、English 或简体中文，切换后立即生效。“跟随系统”使用 macOS 的首选语言；如果首选语言不在支持范围内，则回退为简体中文。会话正文、项目路径以及底层系统或 agent 错误信息保留其原始语言。[发行版](https://github.com/gooplexsle/SessioX/releases/latest) · [CI 工作流](.github/workflows/ci.yml) · [打包工作流](.github/workflows/build-packages.yml)
 
 ## 功能
 
@@ -24,7 +24,7 @@ macOS 原生会话管理工具，可按项目文件夹整理 Codex、Claude Code
 ## 会话行为
 
 - 隐藏项目会将其从侧栏移除并清除项目收藏。会话及会话收藏仍保留，可在“全部会话”或“已归档”中找到；可重新添加文件夹，或通过会话菜单重新显示项目。
-- OpenCode 项目目录不存在时，侧栏会将该项目行置灰；仍可从 OpenCode 本地 SQLite 数据库查看对话。垃圾桶按钮可永久删除该缺失路径关联的全部活动和已归档 OpenCode 会话及对话；另一个移除按钮只会在 SessioX 中隐藏项目并保留会话数据，不会删除或更改仍存在的项目文件夹。
+- OpenCode 项目目录不存在时，侧栏会将该项目行置灰；仍可从 OpenCode 本地 SQLite 数据库查看对话。垃圾桶按钮可永久删除该缺失路径关联的全部活动和已归档 OpenCode 会话及对话：仅存在于旧版记录中的会话由 SessioX 在本地清理，其他会话通过 OpenCode CLI 删除。数据不会移入 macOS 废纸篓，无法从废纸篓恢复；不会删除项目文件夹。另一个移除按钮只会在 SessioX 中隐藏项目并保留会话数据。
 - 归档调用 Codex 官方接口。归档会话可以恢复或删除；恢复会话不会恢复其派生子会话。
 - Codex 和 OpenCode 会话的删除需确认且无法撤销。Claude Code 会话会移入 macOS 废纸篓，可在 Finder 中恢复；项目文件夹不会被删除。普通删除遇到未识别的侧链内容时会停止且不移动文件；经单独二次确认后，可将该会话的 JSONL 正文和精确关联目录（包括未识别的普通文件及目录）一并移入废纸篓。符号链接和特殊文件会被拒绝。
 - 批量删除逐个执行，结果不确定时停止。遇到 `attached thread` 阻塞时，可查看该会话，并在单独确认后删除。
@@ -51,7 +51,7 @@ SessioX 使用本机 `codex app-server --listen stdio://` 的公开 API，不直
 
 会话正文缓存在内存中。对话导出包含当前已加载的消息、项目路径和会话 ID。应用偏好保存在 `~/Library/Application Support/CodexSessions/preferences.json`。SessioX 不会上传对话。
 
-诊断日志保存在 `~/Library/Logs/SessioX/`，不会自动上传。日志包含应用和系统信息、数量、名称与路径长度、布局尺寸，不包含项目名称、绝对路径、会话 ID、对话正文或环境变量值。手动导出最多合并 1 MiB 日志。分享前请检查诊断导出。对话导出单独生成，包含敏感会话数据，请勿附在公开问题报告中。安全报告与分享建议见[安全与隐私说明](SECURITY.md)。
+诊断日志保存在 `~/Library/Logs/SessioX/`，不会自动上传。日志包含应用和系统信息、会话删除阶段、错误类型、侧链内容类别与计数，以及仅在本次运行中可关联的匿名 token；不包含项目名称、绝对路径、会话 ID、文件名、对话正文或环境变量值。手动导出最多合并 1 MiB 日志。分享前请检查诊断导出。对话导出单独生成，包含敏感会话数据，请勿附在公开问题报告中。安全报告与分享建议见[安全与隐私说明](SECURITY.md)。
 
 Codex API 支持范围与限制见[API 能力边界](docs/API-BOUNDARIES.md)。
 

@@ -399,6 +399,19 @@
 "将会话及全部关联数据强制移入废纸篓？" = "Force move the session and all associated data to Trash?";
 "此 Agent 不支持强制移入废纸篓。" = "This agent does not support forcing sessions into Trash.";
 "普通删除发现未识别的关联内容，尚未移动这些会话的数据。继续将把所列 Claude Code 会话的主 JSONL 文件和整个关联目录（包括未识别的文件及子目录）移入 macOS 废纸篓。项目文件夹不会被删除。你可以稍后在 Finder 废纸篓中恢复这些数据。" = "Normal deletion found unrecognized associated content and has not moved these sessions. Continuing will move the listed Claude Code sessions’ main JSONL files and entire associated directories, including unrecognized files and subdirectories, to macOS Trash. Project folders will not be deleted. You can restore this data later from Trash in Finder.";
+"强制删除确认已失效，请刷新会话列表后重试。" = "This force-delete confirmation is no longer valid. Refresh the session list and try again.";
+"连接已变化，未执行强制删除。请刷新会话列表后重试。" = "The connection changed, so force deletion was not performed. Refresh the session list and try again.";
+"强制删除确认只能用于单个会话。" = "Force-delete confirmation supports one session at a time.";
+"强制删除不支持批量会话。" = "Force deletion does not support batch session deletion.";
+"强制删除不支持附属会话。" = "Force deletion does not support attached sessions.";
+"请切换到 Claude Code 后再确认强制删除。" = "Switch to Claude Code before confirming force deletion.";
+"Claude Code 会话删除功能当前不可用。" = "Claude Code session deletion is currently unavailable.";
+"当前有其他操作正在进行，无法确认强制删除。" = "Another operation is in progress, so force deletion cannot be confirmed.";
+"当前删除请求不支持 Claude 强制删除确认。" = "This deletion request does not support Claude force-delete confirmation.";
+"会话信息已变化，未执行强制删除。请刷新后重新确认。" = "Session information changed, so force deletion was not performed. Review and confirm again.";
+"Claude Code 强制删除服务当前不可用。" = "Claude Code force deletion is currently unavailable.";
+"项目目录已不存在" = "Project directory is missing";
+"缺失" = "Missing";
 
 /* Session messages and actions */
 "%@ 会话服务当前不可用。" = "%@ session service is currently unavailable.";
@@ -421,6 +434,19 @@
 "仅从 SessioX 侧栏移除项目，不删除 OpenCode 会话或对话。" = "Remove the project from the SessioX sidebar only. OpenCode sessions and conversations will remain.";
 "永久删除项目会话" = "Permanently Delete Project Sessions";
 "永久删除“%@”的 %ld 个 OpenCode 会话？" = "Permanently delete “%@”’s %ld OpenCode sessions?";
+"将此项目的 %ld 个会话移入废纸篓" = "Move %ld sessions for this project to Trash";
+"永久删除此项目的 %ld 个关联会话" = "Permanently delete %ld sessions associated with this project";
+"将“%@”的 %ld 个关联会话移入废纸篓？" = "Move sessions associated with “%@” (%ld) to Trash?";
+"永久删除“%@”的 %ld 个关联会话？" = "Permanently delete sessions associated with “%@” (%ld)?";
+"此项目目录已不存在。SessioX 仍记录 %ld 个 Claude Code 会话：" = "This project directory no longer exists. SessioX still has %ld Claude Code sessions recorded:";
+"此项目目录已不存在。SessioX 仍记录 %ld 个 Codex 会话：" = "This project directory no longer exists. SessioX still has %ld Codex sessions recorded:";
+"此项目目录已不存在。SessioX 仍记录 %ld 个 OpenCode 会话：" = "This project directory no longer exists. SessioX still has %ld OpenCode sessions recorded:";
+"确认后，SessioX 将把这 %ld 个 Claude Code 会话的主 JSONL 文件及其整个关联目录（包括未识别文件和子目录）移入 macOS 废纸篓。可稍后在 Finder 废纸篓恢复数据；项目目录已不存在，不会删除项目文件夹。" = "After confirmation, SessioX will move the main JSONL files and entire associated directories for all %ld Claude Code sessions, including unrecognized files and subdirectories, to macOS Trash. You can restore the data from Trash in Finder. The project directory is already missing and will not be deleted.";
+"确认后，SessioX 将通过 Codex 会话接口永久删除这 %ld 个会话及其派生子会话历史。此操作不移入 macOS 废纸篓，不能从废纸篓恢复；项目目录已不存在，不会删除项目文件夹。" = "After confirmation, SessioX will use the Codex session API to permanently delete these %ld sessions and their descendant session history. This does not move data to macOS Trash and cannot be undone through Trash. The project directory is already missing and will not be deleted.";
+"确认后，SessioX 将永久删除这 %ld 个 OpenCode 会话及其子会话历史：仅存在于旧版记录中的会话由 SessioX 在本地清理，其余会话通过 OpenCode CLI 删除。数据不会移入 macOS 废纸篓，无法从废纸篓恢复；不会删除项目文件夹。" = "After confirmation, SessioX will permanently delete these %ld OpenCode sessions and their child-session history. SessioX cleans up sessions found only in legacy records locally and deletes all other sessions through the OpenCode CLI. The data is not moved to macOS Trash and cannot be restored from Trash. The project folder will not be deleted.";
+"删除此缺失项目的全部会话" = "Delete All Sessions for This Missing Project";
+"删除此目录已不存在的项目关联的全部会话；全部成功后从侧栏移除项目。" = "Delete all sessions associated with this project whose directory no longer exists; remove the project from the sidebar only after all deletions succeed.";
+"仅从 SessioX 侧栏移除项目，不删除关联会话或对话。" = "Remove the project from the SessioX sidebar only; keep its associated sessions and conversations.";
 "项目文件夹：%@" = "Project folder: %@";
 "将删除 %ld 个当前记录的会话：" = "%ld currently recorded sessions will be deleted:";
 "另有 %ld 个会话未列出。" = "%ld more sessions are not listed.";

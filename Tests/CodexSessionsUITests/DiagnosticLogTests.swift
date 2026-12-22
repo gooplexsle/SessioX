@@ -56,6 +56,50 @@ final class DiagnosticLogTests: XCTestCase {
         XCTAssertFalse(serialized.contains("synthetic-account"))
     }
 
+    func testClaudeProviderDeletionRecorderTokensPathsAndFiltersUnknownFields() async throws {
+        let root = try makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let log = DiagnosticLog(directoryURL: root.appendingPathComponent("logs"))
+        let sessionID = "private-session-id"
+        let projectPath = "/Users/private-user/Private Project"
+        let sidecarPath = projectPath + "/.claude/session-sidecar"
+        let entryPath = sidecarPath + "/MEMORY.md"
+        let recorder = ClaudeCodeDiagnosticRecorder.make(log: log)
+        recorder(
+            "delete.sidecar.item",
+            [
+                "session_id": sessionID,
+                "project_path": projectPath,
+                "sidecar_path": sidecarPath,
+                "entry_path": entryPath,
+                "item_kind": "regular_file",
+                "reason": "unexpected_root_content",
+                "depth": "2",
+                "recognized": "false",
+                "unapproved_field": "secret-value",
+            ])
+
+        let output = root.appendingPathComponent("snapshot.jsonl")
+        try await log.exportSnapshot(to: output)
+        let data = try Data(contentsOf: output)
+        let serialized = String(decoding: data, as: UTF8.self)
+        XCTAssertTrue(serialized.contains("claude.provider.delete.sidecar.item"))
+        XCTAssertTrue(serialized.contains(log.projectToken(for: sessionID)))
+        XCTAssertTrue(serialized.contains(log.projectToken(for: projectPath)))
+        XCTAssertTrue(serialized.contains(log.projectToken(for: sidecarPath)))
+        XCTAssertTrue(serialized.contains(log.projectToken(for: entryPath)))
+        XCTAssertTrue(serialized.contains("regular_file"))
+        XCTAssertTrue(serialized.contains("unexpected_root_content"))
+        XCTAssertTrue(serialized.contains("false"))
+        XCTAssertFalse(serialized.contains(sessionID))
+        XCTAssertFalse(serialized.contains(projectPath))
+        XCTAssertFalse(serialized.contains(entryPath))
+        XCTAssertFalse(serialized.contains("secret-value"))
+        let entry = try XCTUnwrap(decodeEntries(data).first)
+        XCTAssertEqual(entry.fields["depth"], "2")
+        XCTAssertNil(entry.fields["unapproved_field"])
+    }
+
     func testOversizedRecordPreservesEarlyMetadataAndWritesOnlyOneLimitMarker() async throws {
         let root = try makeTemporaryDirectory()
         defer { try? FileManager.default.removeItem(at: root) }

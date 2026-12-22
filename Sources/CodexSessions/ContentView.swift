@@ -90,11 +90,22 @@ struct ContentView: View {
             AttachedThreadDetailsView(store: store)
                 .onAppear { isAttachedThreadDetailsVisible = true }
         }
+        .sheet(
+            isPresented: Binding(
+                get: { isScrollableDeletionErrorPresented },
+                set: { if !$0 { store.dismissAlertPresentation() } }
+            )
+        ) {
+            DeletionFailureDetailsView(title: alertTitle, message: store.errorMessage ?? "") {
+                store.dismissAlert()
+            }
+        }
         .alert(
             alertTitle,
             isPresented: Binding(
                 get: {
-                    !isDeletionInteractionBlocked && !isAttachedThreadDetailsVisible
+                    !isScrollableDeletionErrorPresented
+                        && !isDeletionInteractionBlocked && !isAttachedThreadDetailsVisible
                         && (store.pendingSessionDeletion != nil || store.pendingClaudeForceDeletion != nil
                             || store.errorMessage != nil)
                 },
@@ -110,20 +121,7 @@ struct ContentView: View {
             } else if let confirmation = store.pendingSessionDeletion {
                 Button("取消", role: .cancel) { store.dismissAlert() }
                     .keyboardShortcut(.cancelAction)
-                Button(
-                    confirmation.missingOpenCodeProjectPath != nil
-                        ? L10n.string("永久删除项目会话")
-                        : confirmation.isAttachedThread
-                            ? L10n.string("永久删除附属会话")
-                            : store.selectedAgent == .claudeCode
-                                ? confirmation.sessions.count > 1
-                                    ? L10n.string("移入废纸篓 %ld 个会话", confirmation.sessions.count)
-                                    : L10n.string("移入废纸篓")
-                                : confirmation.sessions.count > 1
-                                    ? L10n.string("永久删除 %ld 个会话", confirmation.sessions.count)
-                                    : L10n.string("永久删除"),
-                    role: .destructive
-                ) {
+                Button(deletionButtonTitle(for: confirmation), role: .destructive) {
                     Task { await store.confirmSessionDeletion(confirmation) }
                 }
             } else {
@@ -173,15 +171,26 @@ struct ContentView: View {
         store.isDeletionInteractionLocked || isDeletionProgressVisible
     }
 
+    private var isScrollableDeletionErrorPresented: Bool {
+        guard store.pendingSessionDeletion == nil, store.pendingClaudeForceDeletion == nil,
+            store.sessionDeletionRecovery == nil, store.attachedThreadDeletionDetails == nil,
+            let errorMessage = store.errorMessage
+        else { return false }
+        return errorMessage.count > 400
+    }
+
     var alertTitle: String {
         if store.pendingClaudeForceDeletion != nil {
             return L10n.string("将会话及全部关联数据强制移入废纸篓？")
         }
         if let confirmation = store.pendingSessionDeletion {
-            if let projectPath = confirmation.missingOpenCodeProjectPath {
+            if let projectPath = confirmation.missingProjectPath {
+                let titleKey =
+                    confirmation.missingProjectAgent == .claudeCode
+                    ? "将“%@”的 %ld 个关联会话移入废纸篓？"
+                    : "永久删除“%@”的 %ld 个关联会话？"
                 return L10n.string(
-                    "永久删除“%@”的 %ld 个 OpenCode 会话？",
-                    URL(fileURLWithPath: projectPath).lastPathComponent, confirmation.sessions.count)
+                    titleKey, URL(fileURLWithPath: projectPath).lastPathComponent, confirmation.sessions.count)
             }
             if confirmation.isAttachedThread { return L10n.string("永久删除此附属会话？") }
             if store.selectedAgent == .claudeCode {
@@ -218,20 +227,10 @@ struct ContentView: View {
     }
 
     func deletionConfirmationMessage(_ confirmation: SessionDeletionRequest) -> String {
-        if let projectPath = confirmation.missingOpenCodeProjectPath {
-            let titles = confirmation.sessions.prefix(3)
-                .map { "• \(confirmationTitle($0, limit: 60))" }
-                .joined(separator: "\n")
-            let remaining =
-                confirmation.sessions.count > 3
-                ? "\n\(L10n.string("另有 %ld 个会话未列出。", confirmation.sessions.count - 3))" : ""
-            return """
-                \(L10n.string("项目文件夹：%@", projectPath))
-                \(L10n.string("将删除 %ld 个当前记录的会话：", confirmation.sessions.count))
-                \(titles)\(remaining)
-
-                \(L10n.string("将永久删除此缺失目录关联的 OpenCode 会话记录和对话数据，并级联删除所选会话的子会话。此操作无法撤销。项目文件夹及其中的项目文件不会被删除。"))
-                """
+        if let projectPath = confirmation.missingProjectPath,
+            let agent = confirmation.missingProjectAgent
+        {
+            return missingProjectDeletionConfirmationMessage(confirmation, projectPath: projectPath, agent: agent)
         }
         if !confirmation.isAttachedThread, store.selectedAgent == .claudeCode {
             return claudeCodeDeletionConfirmationMessage(confirmation)
@@ -318,8 +317,94 @@ struct ContentView: View {
             """
     }
 
+    private func deletionButtonTitle(for confirmation: SessionDeletionRequest) -> String {
+        if confirmation.missingProjectPath != nil {
+            switch confirmation.missingProjectAgent {
+            case .some(.claudeCode):
+                return L10n.string("将此项目的 %ld 个会话移入废纸篓", confirmation.sessions.count)
+            case .some(.codex), .some(.openCode), .none:
+                return L10n.string("永久删除此项目的 %ld 个关联会话", confirmation.sessions.count)
+            }
+        }
+        if confirmation.isAttachedThread { return L10n.string("永久删除附属会话") }
+        if store.selectedAgent == .claudeCode {
+            return confirmation.sessions.count > 1
+                ? L10n.string("移入废纸篓 %ld 个会话", confirmation.sessions.count)
+                : L10n.string("移入废纸篓")
+        }
+        return confirmation.sessions.count > 1
+            ? L10n.string("永久删除 %ld 个会话", confirmation.sessions.count)
+            : L10n.string("永久删除")
+    }
+
+    private func missingProjectDeletionConfirmationMessage(
+        _ confirmation: SessionDeletionRequest, projectPath: String, agent: AgentID
+    ) -> String {
+        let titles = confirmation.sessions.prefix(3)
+            .map { "• \(confirmationTitle($0, limit: 60))" }
+            .joined(separator: "\n")
+        let remaining =
+            confirmation.sessions.count > 3
+            ? "\n\(L10n.string("另有 %ld 个会话未列出。", confirmation.sessions.count - 3))" : ""
+        let headingKey: String
+        let consequenceKey: String
+        switch agent {
+        case .claudeCode:
+            headingKey = "此项目目录已不存在。SessioX 仍记录 %ld 个 Claude Code 会话："
+            consequenceKey =
+                "确认后，SessioX 将把这 %ld 个 Claude Code 会话的主 JSONL 文件及其整个关联目录（包括未识别文件和子目录）移入 macOS 废纸篓。可稍后在 Finder 废纸篓恢复数据；项目目录已不存在，不会删除项目文件夹。"
+        case .codex:
+            headingKey = "此项目目录已不存在。SessioX 仍记录 %ld 个 Codex 会话："
+            consequenceKey =
+                "确认后，SessioX 将通过 Codex 会话接口永久删除这 %ld 个会话及其派生子会话历史。此操作不移入 macOS 废纸篓，不能从废纸篓恢复；项目目录已不存在，不会删除项目文件夹。"
+        case .openCode:
+            headingKey = "此项目目录已不存在。SessioX 仍记录 %ld 个 OpenCode 会话："
+            consequenceKey =
+                "确认后，SessioX 将永久删除这 %ld 个 OpenCode 会话及其子会话历史：仅存在于旧版记录中的会话由 SessioX 在本地清理，其余会话通过 OpenCode CLI 删除。数据不会移入 macOS 废纸篓，无法从废纸篓恢复；不会删除项目文件夹。"
+        }
+        return """
+            \(L10n.string("项目文件夹：%@", projectPath))
+            \(L10n.string(headingKey, confirmation.sessions.count))
+            \(titles)\(remaining)
+
+            \(L10n.string(consequenceKey, confirmation.sessions.count))
+            """
+    }
+
     private func confirmationTitle(_ session: ThreadMetadata, limit: Int) -> String {
         let title = session.displayTitle.split(whereSeparator: \.isWhitespace).joined(separator: " ")
         return title.count > limit ? String(title.prefix(limit)) + "…" : title
+    }
+}
+
+struct DeletionFailureDetailsView: View {
+    let title: String
+    let message: String
+    let onDismiss: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Label(title, systemImage: "exclamationmark.triangle.fill")
+                .font(.headline)
+                .accessibilityAddTraits(.isHeader)
+
+            ScrollView(.vertical) {
+                Text(message)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .textSelection(.enabled)
+                    .padding(12)
+            }
+            .background(.quaternary, in: RoundedRectangle(cornerRadius: 8))
+            .accessibilityIdentifier("deletion-error-scroll-view")
+
+            HStack {
+                Spacer()
+                Button("好", action: onDismiss)
+                    .keyboardShortcut(.defaultAction)
+                    .accessibilityIdentifier("deletion-error-dismiss")
+            }
+        }
+        .padding(18)
+        .frame(width: 560, height: 460)
     }
 }

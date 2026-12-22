@@ -119,6 +119,33 @@ final class ClaudeCodeSessionManagementTests: XCTestCase {
     }
 
     @MainActor
+    func testDeletionDiagnosticsCaptureUnknownSidecarFlowWithoutSessionData() async throws {
+        let fixture = try ClaudeManagementFixture()
+        defer { fixture.remove() }
+        let sessionID = "diagnostic-private-session"
+        try fixture.writeSession(sessionID, timestamp: 100, title: "Private transcript text")
+        let log = DiagnosticLog(directoryURL: fixture.root.appendingPathComponent("diagnostics", isDirectory: true))
+        let (store, _) = try fixture.makeStore(unknownSidecarIDs: [sessionID], diagnosticLog: log)
+
+        await store.refresh()
+        store.requestSessionDeletion(try XCTUnwrap(store.sessions.first))
+        await store.confirmSessionDeletion(try XCTUnwrap(store.pendingSessionDeletion))
+        _ = try XCTUnwrap(store.pendingClaudeForceDeletion)
+
+        let output = fixture.root.appendingPathComponent("diagnostics-export.jsonl")
+        try await log.exportSnapshot(to: output)
+        let data = try Data(contentsOf: output)
+        let serialized = String(decoding: data, as: UTF8.self)
+        XCTAssertTrue(serialized.contains("session.delete.request.start"))
+        XCTAssertTrue(serialized.contains("session.delete.provider.start"))
+        XCTAssertTrue(serialized.contains("session.delete.force_confirmation.required"))
+        XCTAssertTrue(serialized.contains("session_id_token"))
+        XCTAssertFalse(serialized.contains(sessionID))
+        XCTAssertFalse(serialized.contains(fixture.projectDirectory.path))
+        XCTAssertFalse(serialized.contains("Private transcript text"))
+    }
+
+    @MainActor
     func testConfirmedClaudeForceDeletionUsesSeparateProviderCapability() async throws {
         let fixture = try ClaudeManagementFixture()
         defer { fixture.remove() }
@@ -140,6 +167,32 @@ final class ClaudeCodeSessionManagementTests: XCTestCase {
         let mutationCalls = await provider.mutationCalls()
         XCTAssertEqual(mutationCalls, ["delete:force-delete", "forceDelete:force-delete"])
         XCTAssertEqual(store.toast, "会话已移入废纸篓")
+    }
+
+    @MainActor
+    func testClaudeForceDeletionConfirmationSurvivesAlertPresentationDismissal() async throws {
+        let fixture = try ClaudeManagementFixture()
+        defer { fixture.remove() }
+        try fixture.writeSession("force-after-dismiss", timestamp: 100, title: "Remove after dismissal")
+        let (store, provider) = try fixture.makeStore(unknownSidecarIDs: ["force-after-dismiss"])
+
+        await store.refresh()
+        store.requestSessionDeletion(try XCTUnwrap(store.sessions.first))
+        await store.confirmSessionDeletion(try XCTUnwrap(store.pendingSessionDeletion))
+        let forceConfirmation = try XCTUnwrap(store.pendingClaudeForceDeletion)
+        XCTAssertEqual(store.sessions.map(\.id), ["force-after-dismiss"])
+        var mutationCalls = await provider.mutationCalls()
+        XCTAssertEqual(mutationCalls, ["delete:force-after-dismiss"])
+
+        store.dismissAlertPresentation()
+        XCTAssertEqual(store.sessions.map(\.id), ["force-after-dismiss"])
+
+        await store.confirmClaudeForceDeletion(forceConfirmation)
+
+        XCTAssertNil(store.pendingClaudeForceDeletion)
+        XCTAssertFalse(store.sessions.contains { $0.id == "force-after-dismiss" })
+        mutationCalls = await provider.mutationCalls()
+        XCTAssertEqual(mutationCalls, ["delete:force-after-dismiss", "forceDelete:force-after-dismiss"])
     }
 }
 
@@ -248,7 +301,7 @@ private struct ClaudeManagementFixture {
 
     @MainActor
     func makeStore(
-        failingDeleteIDs: Set<String> = [], unknownSidecarIDs: Set<String> = []
+        failingDeleteIDs: Set<String> = [], unknownSidecarIDs: Set<String> = [], diagnosticLog: DiagnosticLog? = nil
     ) throws -> (AppStore, ClaudeManagementTestProvider) {
         var preferences = AppPreferences()
         preferences.selectedAgent = .claudeCode
@@ -262,7 +315,7 @@ private struct ClaudeManagementFixture {
             unknownSidecarIDs: unknownSidecarIDs)
         let registry = try AgentProviderRegistry(providers: [provider])
         let store = AppStore(
-            preferencesURL: preferencesURL, demo: false, agentProviderRegistry: registry)
+            preferencesURL: preferencesURL, demo: false, diagnosticLog: diagnosticLog, agentProviderRegistry: registry)
         return (store, provider)
     }
 

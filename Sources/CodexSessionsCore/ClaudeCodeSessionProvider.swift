@@ -5,6 +5,9 @@ public actor ClaudeCodeSessionProvider: ForceDeletingAgentSessionProvider {
     public let configDirectory: URL
     public let archiveMetadataURL: URL
     private let trashItem: @Sendable (URL) throws -> Void
+    private let diagnosticRecorder: (@Sendable (String, [String: String]) -> Void)?
+    private var deletionDiagnosticSidecarItemCount = 0
+    private var didRecordDeletionDiagnosticTruncation = false
     /// Summary data is kept in memory for the lifetime of this provider. Claude's
     /// transcript directory still gets enumerated on every refresh so newly
     /// created and deleted sessions are observed, but unchanged JSONL files do
@@ -27,7 +30,8 @@ public actor ClaudeCodeSessionProvider: ForceDeletingAgentSessionProvider {
     public init(
         configDirectory: URL? = nil,
         archiveMetadataURL: URL? = nil,
-        trashItem: (@Sendable (URL) throws -> Void)? = nil
+        trashItem: (@Sendable (URL) throws -> Void)? = nil,
+        diagnosticRecorder: (@Sendable (String, [String: String]) -> Void)? = nil
     ) {
         if let configDirectory {
             self.configDirectory = Self.standardized(configDirectory)
@@ -54,6 +58,7 @@ public actor ClaudeCodeSessionProvider: ForceDeletingAgentSessionProvider {
             trashItem ?? { url in
                 try FileManager.default.trashItem(at: url, resultingItemURL: nil)
             }
+        self.diagnosticRecorder = diagnosticRecorder
     }
 
     nonisolated public var descriptor: AgentDescriptor {
@@ -241,18 +246,33 @@ public actor ClaudeCodeSessionProvider: ForceDeletingAgentSessionProvider {
     }
 
     private func deleteSession(_ session: SessionRecord, includingUnknownSidecarContents: Bool) async throws {
-        try Task.checkCancellation()
+        deletionDiagnosticSidecarItemCount = 0
+        didRecordDeletionDiagnosticTruncation = false
+        let mode = includingUnknownSidecarContents ? "force" : "ordinary"
+        recordDeletionEvent(
+            "delete.start",
+            [
+                "mode": mode,
+                "session_id": session.id,
+                "project_path": session.projectPath,
+            ])
+
         let transcriptURL: URL
         let sidecarDirectory: URL?
         var metadata: ArchiveMetadata
+        var preflightStage = "cancellation"
 
         do {
+            try Task.checkCancellation()
+            preflightStage = "transcript_validation"
             transcriptURL = try validatedTranscriptURL(for: session)
+            preflightStage = "sidecar_validation"
             sidecarDirectory = try validatedSidecarDirectory(
                 for: transcriptURL,
                 sessionID: session.id,
                 includingUnknownContents: includingUnknownSidecarContents)
 
+            preflightStage = "asset_validation"
             let assets = (sidecarDirectory.map { [$0] } ?? []) + [transcriptURL]
             for asset in assets {
                 if asset == transcriptURL {
@@ -261,29 +281,103 @@ public actor ClaudeCodeSessionProvider: ForceDeletingAgentSessionProvider {
                     try Self.validateDirectory(asset)
                 }
             }
+            preflightStage = "archive_metadata_read"
             metadata = try readArchiveMetadata()
-        } catch let failure as AgentSessionFailure {
-            throw failure
-        } catch let failure as DeletionError {
-            throw failure
         } catch {
+            var fields = [
+                "mode": mode,
+                "stage": preflightStage,
+                "session_id": session.id,
+                "project_path": session.projectPath,
+                "completed_count": "0",
+            ]
+            fields.merge(Self.diagnosticErrorFields(error)) { _, new in new }
+            recordDeletionEvent("delete.preflight.failure", fields)
+            recordDeletionEvent(
+                "delete.end",
+                [
+                    "mode": mode, "outcome": "failure", "stage": "preflight", "completed_count": "0",
+                ])
+            if let failure = error as? AgentSessionFailure { throw failure }
+            if let failure = error as? DeletionError { throw failure }
+            if error is CancellationError { throw error }
             throw AgentSessionFailure(
                 message: "Claude Code 删除预检失败，未执行任何删除：\(error.localizedDescription)")
         }
 
+        recordDeletionEvent(
+            "delete.preflight.success",
+            [
+                "mode": mode,
+                "session_id": session.id,
+                "project_path": session.projectPath,
+                "transcript_path": transcriptURL.path,
+                "sidecar_path": sidecarDirectory?.path ?? "",
+                "asset_count": String(1 + (sidecarDirectory == nil ? 0 : 1)),
+            ])
+
         metadata.archivedSessions.remove(
             ArchiveIdentity(sessionID: session.id, projectPath: session.projectPath))
-        try Task.checkCancellation()
+        do {
+            try Task.checkCancellation()
+        } catch {
+            var fields = ["mode": mode, "stage": "before_trash", "completed_count": "0"]
+            fields.merge(Self.diagnosticErrorFields(error)) { _, new in new }
+            recordDeletionEvent("delete.preflight.failure", fields)
+            recordDeletionEvent(
+                "delete.end",
+                [
+                    "mode": mode, "outcome": "failure", "stage": "before_trash", "completed_count": "0",
+                ])
+            throw error
+        }
 
         // Recycle only the exact assets that were all inspected before the first mutation.
         let assets = (sidecarDirectory.map { [$0] } ?? []) + [transcriptURL]
         var trashedCount = 0
 
-        for asset in assets {
+        for (index, asset) in assets.enumerated() {
+            let assetType = asset == transcriptURL ? "transcript_file" : "sidecar_directory"
+            recordDeletionEvent(
+                "delete.trash.start",
+                [
+                    "mode": mode,
+                    "asset_path": asset.path,
+                    "asset_type": assetType,
+                    "item_index": String(index + 1),
+                    "item_count": String(assets.count),
+                    "completed_count": String(trashedCount),
+                ])
             do {
                 try trashItem(asset)
                 trashedCount += 1
+                recordDeletionEvent(
+                    "delete.trash.success",
+                    [
+                        "mode": mode,
+                        "asset_path": asset.path,
+                        "asset_type": assetType,
+                        "item_index": String(index + 1),
+                        "item_count": String(assets.count),
+                        "completed_count": String(trashedCount),
+                    ])
             } catch {
+                var fields = [
+                    "mode": mode,
+                    "asset_path": asset.path,
+                    "asset_type": assetType,
+                    "item_index": String(index + 1),
+                    "item_count": String(assets.count),
+                    "completed_count": String(trashedCount),
+                ]
+                fields.merge(Self.diagnosticErrorFields(error)) { _, new in new }
+                recordDeletionEvent("delete.trash.failure", fields)
+                recordDeletionEvent(
+                    "delete.end",
+                    [
+                        "mode": mode, "outcome": "failure", "stage": "trash",
+                        "completed_count": String(trashedCount),
+                    ])
                 // Trash may have completed the move before reporting an
                 // error. Force the next refresh to inspect the disk again.
                 summaryCache.removeValue(forKey: Self.cacheKey(for: transcriptURL))
@@ -308,9 +402,62 @@ public actor ClaudeCodeSessionProvider: ForceDeletingAgentSessionProvider {
         do {
             try writeArchiveMetadata(metadata)
         } catch {
+            var fields = [
+                "mode": mode,
+                "asset_path": archiveMetadataURL.path,
+                "stage": "write",
+                "completed_count": String(trashedCount),
+            ]
+            fields.merge(Self.diagnosticErrorFields(error)) { _, new in new }
+            recordDeletionEvent("delete.archive_metadata.failure", fields)
+            recordDeletionEvent(
+                "delete.archive_metadata.end",
+                [
+                    "mode": mode, "outcome": "failure", "completed_count": String(trashedCount),
+                ])
+            recordDeletionEvent(
+                "delete.end",
+                [
+                    "mode": mode, "outcome": "failure", "stage": "archive_metadata",
+                    "completed_count": String(trashedCount),
+                ])
             throw ClaudeCodePartialMutationError(
                 message: "会话文件已移入废纸篓，但清理 SessioX 归档状态失败：\(error.localizedDescription)")
         }
+        recordDeletionEvent(
+            "delete.archive_metadata.end",
+            [
+                "mode": mode, "outcome": "success", "completed_count": String(trashedCount),
+            ])
+        recordDeletionEvent(
+            "delete.end",
+            [
+                "mode": mode, "outcome": "success", "stage": "complete",
+                "completed_count": String(trashedCount),
+            ])
+    }
+
+    private func recordDeletionEvent(_ event: String, _ fields: [String: String]) {
+        if event == "delete.sidecar.item" {
+            guard deletionDiagnosticSidecarItemCount < 100 else {
+                if !didRecordDeletionDiagnosticTruncation {
+                    didRecordDeletionDiagnosticTruncation = true
+                    diagnosticRecorder?(
+                        "delete.sidecar.items_truncated",
+                        [
+                            "reason": "diagnostic_limit", "item_count": "100",
+                        ])
+                }
+                return
+            }
+            deletionDiagnosticSidecarItemCount += 1
+        }
+        diagnosticRecorder?(event, fields)
+    }
+
+    private static func diagnosticErrorFields(_ error: Error) -> [String: String] {
+        let error = error as NSError
+        return ["error_domain": error.domain, "error_code": String(error.code)]
     }
 
     private struct ArchiveIdentity: Codable, Hashable, Sendable {
@@ -405,7 +552,14 @@ public actor ClaudeCodeSessionProvider: ForceDeletingAgentSessionProvider {
     ) throws -> URL? {
         let bucketURL = transcriptURL.deletingLastPathComponent()
         let sessionDirectory = bucketURL.appendingPathComponent(sessionID, isDirectory: true)
-        guard FileManager.default.fileExists(atPath: sessionDirectory.path) else { return nil }
+        guard FileManager.default.fileExists(atPath: sessionDirectory.path) else {
+            recordDeletionEvent(
+                "delete.sidecar.scan",
+                [
+                    "outcome": "absent", "sidecar_path": sessionDirectory.path, "item_count": "0",
+                ])
+            return nil
+        }
         try Self.validateDirectory(sessionDirectory)
 
         guard sessionDirectory.deletingLastPathComponent().standardizedFileURL == bucketURL.standardizedFileURL,
@@ -415,20 +569,42 @@ public actor ClaudeCodeSessionProvider: ForceDeletingAgentSessionProvider {
         }
 
         if includingUnknownContents {
-            try Self.validateTrashableDirectoryTree(at: sessionDirectory, root: sessionDirectory)
+            recordDeletionEvent(
+                "delete.sidecar.scan",
+                [
+                    "outcome": "force_included", "sidecar_path": sessionDirectory.path, "mode": "force",
+                ])
+            try validateTrashableDirectoryTree(
+                at: sessionDirectory, root: sessionDirectory, depth: 0, recordItems: true)
             return sessionDirectory
         }
 
         let sessionContents: [URL]
         do {
             sessionContents = try FileManager.default.contentsOfDirectory(
-                at: sessionDirectory, includingPropertiesForKeys: [.isDirectoryKey, .isSymbolicLinkKey], options: [])
+                at: sessionDirectory,
+                includingPropertiesForKeys: [.isDirectoryKey, .isRegularFileKey, .isSymbolicLinkKey], options: [])
         } catch {
             throw AgentSessionFailure(message: "无法检查 Claude Code 会话侧链目录：\(error.localizedDescription)")
         }
-        if sessionContents.isEmpty { return nil }
+        if sessionContents.isEmpty {
+            recordDeletionEvent(
+                "delete.sidecar.scan",
+                [
+                    "outcome": "empty", "sidecar_path": sessionDirectory.path, "item_count": "0",
+                ])
+            return nil
+        }
+        recordDeletionEvent(
+            "delete.sidecar.scan",
+            [
+                "outcome": "scanned", "sidecar_path": sessionDirectory.path,
+                "item_count": String(sessionContents.count), "recognized_count": "0",
+            ])
         guard sessionContents.count == 1, sessionContents[0].lastPathComponent == "subagents" else {
-            try Self.validateTrashableDirectoryTree(at: sessionDirectory, root: sessionDirectory)
+            try validateTrashableDirectoryTree(
+                at: sessionDirectory, root: sessionDirectory, depth: 0, recordItems: true,
+                reason: "unexpected_root_content")
             throw DeletionError.unknownSidecarContents
         }
 
@@ -437,22 +613,51 @@ public actor ClaudeCodeSessionProvider: ForceDeletingAgentSessionProvider {
         do {
             let sidecars = try FileManager.default.contentsOfDirectory(
                 at: subagentsDirectory,
-                includingPropertiesForKeys: [.isRegularFileKey, .isSymbolicLinkKey],
+                includingPropertiesForKeys: [.isDirectoryKey, .isRegularFileKey, .isSymbolicLinkKey],
                 options: [])
+            var recognizedCount = 0
             for sidecar in sidecars {
-                let values = try sidecar.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
-                guard values.isSymbolicLink != true else {
+                let values = try sidecar.resourceValues(
+                    forKeys: [.isDirectoryKey, .isRegularFileKey, .isSymbolicLinkKey])
+                let hasExpectedName =
+                    sidecar.lastPathComponent.hasPrefix("agent-")
+                    && sidecar.lastPathComponent.count > "agent-".count + ".jsonl".count
+                    && sidecar.pathExtension == "jsonl"
+                let isKnownSidecar = hasExpectedName && values.isRegularFile == true && values.isSymbolicLink != true
+                let reason: String
+                if values.isSymbolicLink == true {
+                    reason = "symbolic_link"
+                } else if !hasExpectedName {
+                    reason = "unrecognized_name"
+                } else if values.isRegularFile != true {
+                    reason = "not_regular_file"
+                } else {
+                    reason = "recognized_agent_jsonl"
+                }
+                recordDeletionEvent(
+                    "delete.sidecar.item",
+                    [
+                        "sidecar_path": sessionDirectory.path, "entry_path": sidecar.path,
+                        "item_kind": Self.diagnosticItemKind(values), "depth": "2", "reason": reason,
+                        "recognized": String(isKnownSidecar),
+                    ])
+                if values.isSymbolicLink == true {
                     throw AgentSessionFailure(message: "Claude Code 子代理目录包含符号链接，未执行操作。")
                 }
-                guard sidecar.lastPathComponent.hasPrefix("agent-"),
-                    sidecar.lastPathComponent.count > "agent-".count + ".jsonl".count,
-                    sidecar.pathExtension == "jsonl",
-                    values.isRegularFile == true
-                else {
-                    try Self.validateTrashableDirectoryTree(at: sessionDirectory, root: sessionDirectory)
+                guard isKnownSidecar else {
+                    try validateTrashableDirectoryTree(
+                        at: sessionDirectory, root: sessionDirectory, depth: 0, recordItems: true,
+                        reason: "unknown_subagent_content")
                     throw DeletionError.unknownSidecarContents
                 }
+                recognizedCount += 1
             }
+            recordDeletionEvent(
+                "delete.sidecar.scan",
+                [
+                    "outcome": "recognized", "sidecar_path": sessionDirectory.path,
+                    "item_count": String(sidecars.count), "recognized_count": String(recognizedCount),
+                ])
             return sessionDirectory
         } catch let failure as AgentSessionFailure {
             throw failure
@@ -463,8 +668,19 @@ public actor ClaudeCodeSessionProvider: ForceDeletingAgentSessionProvider {
         }
     }
 
-    private static func validateTrashableDirectoryTree(at directory: URL, root: URL) throws {
-        try validateTrashableItemType(directory)
+    private static func diagnosticItemKind(_ values: URLResourceValues?) -> String {
+        guard let values else { return "unknown" }
+        if values.isSymbolicLink == true { return "symbolic_link" }
+        if values.isDirectory == true { return "directory" }
+        if values.isRegularFile == true { return "regular_file" }
+        return "special"
+    }
+
+    private func validateTrashableDirectoryTree(
+        at directory: URL, root: URL, depth: Int, recordItems: Bool = false,
+        reason: String = "safety_scan"
+    ) throws {
+        try Self.validateTrashableItemType(directory)
         let rootPath = root.standardizedFileURL.path
         let entries: [URL]
         do {
@@ -484,11 +700,21 @@ public actor ClaudeCodeSessionProvider: ForceDeletingAgentSessionProvider {
                 throw AgentSessionFailure(message: "Claude Code 会话侧链目录包含越界路径，未执行操作。")
             }
             let values = try entry.resourceValues(forKeys: [.isDirectoryKey, .isRegularFileKey, .isSymbolicLinkKey])
+            let kind = Self.diagnosticItemKind(values)
+            if recordItems {
+                recordDeletionEvent(
+                    "delete.sidecar.item",
+                    [
+                        "sidecar_path": root.path, "entry_path": entry.path,
+                        "item_kind": kind, "depth": String(depth + 1), "reason": reason,
+                    ])
+            }
             guard values.isSymbolicLink != true else {
                 throw AgentSessionFailure(message: "Claude Code 会话侧链目录包含符号链接，未执行操作。")
             }
             if values.isDirectory == true {
-                try validateTrashableDirectoryTree(at: entry, root: root)
+                try validateTrashableDirectoryTree(
+                    at: entry, root: root, depth: depth + 1, recordItems: recordItems, reason: reason)
             } else if values.isRegularFile != true {
                 throw AgentSessionFailure(message: "Claude Code 会话侧链目录包含无法安全移入废纸篓的内容，未执行操作。")
             }

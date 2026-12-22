@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.0.5 — build 5
+
+### Improved
+
+- Show projects with missing directories in a dedicated sidebar section and let users delete all associated sessions in one confirmed action. Remove the project from the sidebar after every session deletion succeeds.
+- Clean up OpenCode sessions found only in legacy records locally; keep using the OpenCode CLI for sessions in the current database.
+- Add structured Claude Code deletion diagnostics for preflight, sidecar inspection, Trash moves, and partial failures, with run-local anonymous tokens.
+
+### Fixed
+
+- Make long deletion failure details scrollable while keeping the dismiss button visible.
+- Preserve failed deletion targets and report partial results so users can retry safely.
+
 ## 0.0.4 — build 4
 
 ### Released

@@ -436,6 +436,57 @@ final class ClaudeCodeSessionProviderTests: XCTestCase {
         XCTAssertTrue(try FileManager.default.contentsOfDirectory(atPath: fixture.trashDirectory.path).isEmpty)
     }
 
+    func testDeleteRecordsUnknownSidecarAndTrashStages() async throws {
+        let fixture = try ClaudeFixture()
+        defer { fixture.remove() }
+        let sessionID = "diagnostic-session"
+        let projectDirectory = try fixture.createProjectDirectory()
+        try fixture.writeTranscript(sessionID: sessionID, in: projectDirectory, lines: transcriptLines())
+        let sidecarDirectory = projectDirectory.appendingPathComponent(sessionID, isDirectory: true)
+        try FileManager.default.createDirectory(at: sidecarDirectory, withIntermediateDirectories: true)
+        let unknownEntry = sidecarDirectory.appendingPathComponent("diagnostic-extra.txt")
+        try Data("fixture only".utf8).write(to: unknownEntry)
+        let recorder = ClaudeDeletionEventRecorder()
+        let trashDirectory = fixture.trashDirectory
+        let provider = ClaudeCodeSessionProvider(
+            configDirectory: fixture.root,
+            archiveMetadataURL: fixture.archiveMetadataURL,
+            trashItem: { source in
+                try FileManager.default.moveItem(
+                    at: source,
+                    to: trashDirectory.appendingPathComponent(source.lastPathComponent))
+            },
+            diagnosticRecorder: { event, fields in recorder.record(event, fields: fields) })
+
+        do {
+            try await provider.deleteSession(fixture.session(sessionID: sessionID))
+            XCTFail("Unknown sidecar contents require separate confirmation")
+        } catch {
+            XCTAssertEqual(error as? ClaudeCodeSessionProvider.DeletionError, .unknownSidecarContents)
+        }
+
+        var events = recorder.snapshot()
+        XCTAssertTrue(events.contains { $0.0 == "delete.start" })
+        XCTAssertTrue(events.contains { $0.0 == "delete.preflight.failure" })
+        XCTAssertTrue(events.contains { $0.0 == "delete.end" && $0.1["outcome"] == "failure" })
+        XCTAssertTrue(
+            events.contains {
+                $0.0 == "delete.sidecar.item"
+                    && $0.1["entry_path"]?.hasSuffix("/diagnostic-extra.txt") == true
+                    && $0.1["item_kind"] == "regular_file"
+                    && $0.1["reason"] == "unexpected_root_content"
+            }, "Unexpected sidecar diagnostic events: \(events)")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: unknownEntry.path))
+        XCTAssertTrue(try FileManager.default.contentsOfDirectory(atPath: trashDirectory.path).isEmpty)
+
+        try FileManager.default.removeItem(at: unknownEntry)
+        try await provider.forceDeleteSession(fixture.session(sessionID: sessionID))
+        events = recorder.snapshot()
+        XCTAssertTrue(events.contains { $0.0 == "delete.trash.start" && $0.1["mode"] == "force" })
+        XCTAssertTrue(events.contains { $0.0 == "delete.trash.success" && $0.1["mode"] == "force" })
+        XCTAssertTrue(events.contains { $0.0 == "delete.end" && $0.1["outcome"] == "success" })
+    }
+
     func testForceDeleteTrashesUnknownNestedSidecarsAndOnlyTheSelectedSession() async throws {
         let fixture = try ClaudeFixture()
         defer { fixture.remove() }
@@ -598,6 +649,23 @@ final class ClaudeCodeSessionProviderTests: XCTestCase {
             #"{"type":"custom-title","customTitle":"An ignored event","timestamp":"1970-01-01T00:02:30Z"}"#,
             #"{"type":"assistant","isSidechain":true,"timestamp":"1970-01-01T00:07:00Z","message":{"role":"assistant","content":"sidechain"}}"#,
         ]
+    }
+}
+
+private final class ClaudeDeletionEventRecorder: @unchecked Sendable {
+    private let lock = NSLock()
+    private var events: [(String, [String: String])] = []
+
+    func record(_ event: String, fields: [String: String]) {
+        lock.lock()
+        events.append((event, fields))
+        lock.unlock()
+    }
+
+    func snapshot() -> [(String, [String: String])] {
+        lock.lock()
+        defer { lock.unlock() }
+        return events
     }
 }
 

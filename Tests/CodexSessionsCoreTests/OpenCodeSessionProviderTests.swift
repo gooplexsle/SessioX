@@ -136,6 +136,326 @@ final class OpenCodeSessionProviderTests: XCTestCase {
         XCTAssertFalse(reloaded.sessions.contains { $0.id == "delete-me" && $0.isArchived })
     }
 
+    func testDeleteOrphanLegacySessionCleansRowsAndArchiveWithoutRunner() async throws {
+        let fixture = try OpenCodeFixture(schema: .legacy)
+        defer { fixture.remove() }
+        let missingProject = fixture.root.appendingPathComponent("removed-legacy-project", isDirectory: true)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: missingProject.path))
+        try fixture.insertSession(
+            id: "orphan-legacy-session", title: "Orphan legacy session", schema: .legacy,
+            directory: missingProject.path)
+        try fixture.insertMessage(
+            id: "orphan-legacy-message", sessionID: "orphan-legacy-session", sequence: 1,
+            role: "user", schema: .legacy)
+        try fixture.insertPart(
+            id: "orphan-legacy-part", messageID: "orphan-legacy-message",
+            sessionID: "orphan-legacy-session", ordinal: 0, type: "text", text: "Legacy body",
+            schema: .legacy)
+        let runner = OpenCodeDeleteRunner()
+        let provider = fixture.provider(deleteRunner: { await runner.record($0) })
+        let session = fixture.session(id: "orphan-legacy-session", projectPath: missingProject.path)
+        try await provider.archiveSession(session)
+        let sidecarDirectory = fixture.databaseURL.deletingLastPathComponent()
+            .appendingPathComponent("storage/session_diff", isDirectory: true)
+        try FileManager.default.createDirectory(at: sidecarDirectory, withIntermediateDirectories: true)
+        let targetSidecar = sidecarDirectory.appendingPathComponent("orphan-legacy-session.json")
+        let unrelatedSidecar = sidecarDirectory.appendingPathComponent("unrelated-session.json")
+        try Data("target".utf8).write(to: targetSidecar)
+        try Data("unrelated".utf8).write(to: unrelatedSidecar)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: targetSidecar.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: unrelatedSidecar.path))
+
+        try await provider.deleteSession(session)
+
+        let commands = await runner.commands()
+        XCTAssertTrue(
+            commands.isEmpty, "A legacy session with a missing project directory must not invoke CLI delete")
+        XCTAssertEqual(try fixture.rowCount(inLegacyTable: "session", id: "orphan-legacy-session"), 0)
+        XCTAssertEqual(try fixture.rowCount(inLegacyTable: "message", id: "orphan-legacy-message"), 0)
+        XCTAssertEqual(try fixture.rowCount(inLegacyTable: "part", id: "orphan-legacy-part"), 0)
+        let snapshot = try await fixture.provider().loadSessions(showSubagents: true)
+        XCTAssertFalse(snapshot.sessions.contains { $0.id == "orphan-legacy-session" })
+        let metadataData = try Data(contentsOf: fixture.archiveMetadataURL)
+        let metadata = try XCTUnwrap(JSONSerialization.jsonObject(with: metadataData) as? [String: Any])
+        let overrides = try XCTUnwrap(metadata["overrides"] as? [[String: Any]])
+        XCTAssertTrue(overrides.isEmpty)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: targetSidecar.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: unrelatedSidecar.path))
+    }
+
+    func testDeleteOrphanLegacyOnlyRemovesSameProjectDescendantsAndPreservesOtherData() async throws {
+        let fixture = try OpenCodeFixture(schema: .both)
+        defer { fixture.remove() }
+        let missingProject = fixture.root.appendingPathComponent("removed-project").path
+        let otherProject = fixture.root.appendingPathComponent("other-removed-project").path
+        let removedIDs = ["parent", "child", "grandchild"]
+        let retainedIDs = ["sibling", "foreign-child", "v2-child", "v2-child-descendant"]
+        for (id, parentID, directory) in [
+            ("parent", nil as String?, missingProject),
+            ("child", "parent", missingProject),
+            ("grandchild", "child", missingProject),
+            ("sibling", nil, missingProject),
+            ("foreign-child", "parent", otherProject),
+            ("v2-child", "parent", missingProject),
+            ("v2-child-descendant", "v2-child", missingProject),
+        ] {
+            try fixture.insertSession(
+                id: id, title: id, parentID: parentID, schema: .legacy, directory: directory)
+            try fixture.insertLegacyPayload(sessionID: id)
+        }
+        for id in ["v2-child", "v2-only"] {
+            try fixture.insertSession(
+                id: id, title: id, parentID: "parent", schema: .current, directory: missingProject)
+            try fixture.insertMessage(
+                id: id + "-v2-message", sessionID: id, sequence: 1, role: "user", schema: .current)
+            try fixture.insertPart(
+                id: id + "-v2-part", messageID: id + "-v2-message", sessionID: id,
+                ordinal: 0, type: "text", text: "Preserved v2 body", schema: .current)
+        }
+        let runner = OpenCodeDeleteRunner()
+        let provider = fixture.provider(deleteRunner: { await runner.record($0) })
+        for id in removedIDs + retainedIDs {
+            try await provider.archiveSession(
+                fixture.session(id: id, projectPath: id == "foreign-child" ? otherProject : missingProject))
+        }
+
+        try await provider.deleteSession(fixture.session(id: "parent", projectPath: missingProject))
+
+        let commands = await runner.commands()
+        XCTAssertTrue(commands.isEmpty)
+        for id in removedIDs + retainedIDs {
+            let expectedCount = removedIDs.contains(id) ? 0 : 1
+            XCTAssertEqual(try fixture.rowCount(inLegacyTable: "session", id: id), expectedCount, id)
+            XCTAssertEqual(try fixture.rowCount(inLegacyTable: "message", id: id + "-message"), expectedCount, id)
+            XCTAssertEqual(try fixture.rowCount(inLegacyTable: "part", id: id + "-part"), expectedCount, id)
+            XCTAssertEqual(
+                try fixture.rowCount(inLegacyTable: "todo", id: id, column: "session_id"), expectedCount, id)
+            XCTAssertEqual(
+                try fixture.rowCount(inLegacyTable: "session_share", id: id, column: "session_id"), expectedCount, id)
+        }
+        for id in ["v2-child", "v2-only"] {
+            XCTAssertEqual(try fixture.rowCount(inLegacyTable: "session_v2", id: id), 1)
+            XCTAssertEqual(try fixture.rowCount(inLegacyTable: "session_message", id: id + "-v2-message"), 1)
+            XCTAssertEqual(try fixture.rowCount(inLegacyTable: "session_part", id: id + "-v2-part"), 1)
+        }
+        let snapshot = try await fixture.provider().loadSessions(showSubagents: true)
+        XCTAssertEqual(Set(snapshot.sessions.map(\.id)), Set(retainedIDs + ["v2-only"]))
+        XCTAssertTrue(snapshot.sessions.filter { retainedIDs.contains($0.id) }.allSatisfy(\.isArchived))
+        let metadata = try XCTUnwrap(
+            JSONSerialization.jsonObject(with: Data(contentsOf: fixture.archiveMetadataURL)) as? [String: Any])
+        let overrides = try XCTUnwrap(metadata["overrides"] as? [[String: Any]])
+        XCTAssertEqual(overrides.count, retainedIDs.count)
+    }
+
+    func testDeleteOrphanLegacyWithSameIDInV2UsesCLIAndPreservesBothSchemas() async throws {
+        // Also cover a v2 row omitted by the tolerant reader: its raw ID still protects the legacy row.
+        for invalidV2Directory in [false, true] {
+            let fixture = try OpenCodeFixture(schema: .both)
+            defer { fixture.remove() }
+            let missingProject = fixture.root.appendingPathComponent("removed-project").path
+            try fixture.insertSession(
+                id: "same-id", title: "Legacy", schema: .legacy, directory: missingProject)
+            try fixture.insertLegacyPayload(sessionID: "same-id")
+            try fixture.insertSession(
+                id: "same-id", title: "Current", schema: .current,
+                directory: invalidV2Directory ? "invalid-relative-directory" : missingProject)
+            try fixture.insertMessage(
+                id: "v2-message", sessionID: "same-id", sequence: 1, role: "user", schema: .current)
+            try fixture.insertPart(
+                id: "v2-part", messageID: "v2-message", sessionID: "same-id",
+                ordinal: 0, type: "text", text: "Preserved", schema: .current)
+            let runner = OpenCodeDeleteRunner()
+            let provider = fixture.provider(deleteRunner: { await runner.record($0) })
+
+            try await provider.deleteSession(fixture.session(id: "same-id", projectPath: missingProject))
+
+            let commands = await runner.commands()
+            XCTAssertEqual(commands.count, 1)
+            XCTAssertEqual(commands.first?.arguments, ["session", "delete", "same-id"])
+            for table in ["session", "session_v2"] {
+                XCTAssertEqual(try fixture.rowCount(inLegacyTable: table, id: "same-id"), 1)
+            }
+            XCTAssertEqual(try fixture.rowCount(inLegacyTable: "message", id: "same-id-message"), 1)
+            XCTAssertEqual(try fixture.rowCount(inLegacyTable: "part", id: "same-id-part"), 1)
+            XCTAssertEqual(try fixture.rowCount(inLegacyTable: "todo", id: "same-id", column: "session_id"), 1)
+            XCTAssertEqual(
+                try fixture.rowCount(inLegacyTable: "session_share", id: "same-id", column: "session_id"), 1)
+            XCTAssertEqual(try fixture.rowCount(inLegacyTable: "session_message", id: "v2-message"), 1)
+            XCTAssertEqual(try fixture.rowCount(inLegacyTable: "session_part", id: "v2-part"), 1)
+        }
+    }
+
+    func testDeleteOrphanLegacyRollsBackAllRowsAndLeavesMetadataAndSidecarsOnFailure() async throws {
+        let fixture = try OpenCodeFixture(schema: .legacy)
+        defer { fixture.remove() }
+        let missingProject = fixture.root.appendingPathComponent("removed-project").path
+        for (id, parentID) in [("a-parent", nil as String?), ("z-child", "a-parent")] {
+            try fixture.insertSession(
+                id: id, title: id, parentID: parentID, schema: .legacy, directory: missingProject)
+            try fixture.insertLegacyPayload(sessionID: id)
+        }
+        // The parent and both sessions' payloads have been deleted before this aborts.
+        try fixture.executeSQL(
+            """
+            CREATE TRIGGER fail_child_delete BEFORE DELETE ON session
+            WHEN OLD.id = 'z-child'
+            BEGIN SELECT RAISE(ABORT, 'fixture rollback failure'); END;
+            """)
+        let runner = OpenCodeDeleteRunner()
+        let provider = fixture.provider(deleteRunner: { await runner.record($0) })
+        let sidecarDirectory = fixture.root.appendingPathComponent("storage/session_diff", isDirectory: true)
+        try FileManager.default.createDirectory(at: sidecarDirectory, withIntermediateDirectories: true)
+        for id in ["a-parent", "z-child"] {
+            try await provider.archiveSession(fixture.session(id: id, projectPath: missingProject))
+            try Data(id.utf8).write(to: sidecarDirectory.appendingPathComponent(id + ".json"))
+        }
+        let metadataBefore = try Data(contentsOf: fixture.archiveMetadataURL)
+
+        do {
+            try await provider.deleteSession(fixture.session(id: "a-parent", projectPath: missingProject))
+            XCTFail("The database trigger must fail the local deletion")
+        } catch {
+            XCTAssertTrue(error.localizedDescription.contains("fixture rollback failure"))
+        }
+
+        let commands = await runner.commands()
+        XCTAssertTrue(commands.isEmpty)
+        for id in ["a-parent", "z-child"] {
+            XCTAssertEqual(try fixture.rowCount(inLegacyTable: "session", id: id), 1)
+            XCTAssertEqual(try fixture.rowCount(inLegacyTable: "message", id: id + "-message"), 1)
+            XCTAssertEqual(try fixture.rowCount(inLegacyTable: "part", id: id + "-part"), 1)
+            XCTAssertEqual(try fixture.rowCount(inLegacyTable: "todo", id: id, column: "session_id"), 1)
+            XCTAssertEqual(try fixture.rowCount(inLegacyTable: "session_share", id: id, column: "session_id"), 1)
+            XCTAssertEqual(
+                try Data(contentsOf: sidecarDirectory.appendingPathComponent(id + ".json")), Data(id.utf8))
+        }
+        XCTAssertEqual(try Data(contentsOf: fixture.archiveMetadataURL), metadataBefore)
+    }
+
+    func testDeleteOrphanLegacyDoesNotFollowSessionDiffDirectorySymlink() async throws {
+        let fixture = try OpenCodeFixture(schema: .legacy)
+        defer { fixture.remove() }
+        let externalDirectory = FileManager.default.temporaryDirectory.appendingPathComponent(
+            "OpenCodeSessionDiffExternal-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: externalDirectory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: externalDirectory) }
+        let externalFile = externalDirectory.appendingPathComponent("orphan.json")
+        let contents = Data("External file must survive".utf8)
+        try contents.write(to: externalFile)
+        let storage = fixture.root.appendingPathComponent("storage", isDirectory: true)
+        try FileManager.default.createDirectory(at: storage, withIntermediateDirectories: true)
+        let symlink = storage.appendingPathComponent("session_diff")
+        try FileManager.default.createSymbolicLink(at: symlink, withDestinationURL: externalDirectory)
+        let missingProject = fixture.root.appendingPathComponent("removed-project").path
+        try fixture.insertSession(id: "orphan", title: "Orphan", schema: .legacy, directory: missingProject)
+        let runner = OpenCodeDeleteRunner()
+        let provider = fixture.provider(deleteRunner: { await runner.record($0) })
+        let session = fixture.session(id: "orphan", projectPath: missingProject)
+
+        do {
+            try await provider.deleteSession(session)
+            XCTFail("Refusing the symlink must report a cleanup failure")
+        } catch {
+            // Database deletion commits before sidecar cleanup.
+            XCTAssertTrue(error.localizedDescription.contains("清理"))
+        }
+
+        let commands = await runner.commands()
+        XCTAssertTrue(commands.isEmpty)
+        XCTAssertEqual(try fixture.rowCount(inLegacyTable: "session", id: "orphan"), 0)
+        XCTAssertEqual(try Data(contentsOf: externalFile), contents)
+        XCTAssertEqual(
+            try FileManager.default.destinationOfSymbolicLink(atPath: symlink.path), externalDirectory.path)
+
+        try FileManager.default.removeItem(at: symlink)
+        try FileManager.default.createDirectory(at: symlink, withIntermediateDirectories: true)
+        let retrySidecar = symlink.appendingPathComponent("orphan.json")
+        try contents.write(to: retrySidecar)
+
+        try await provider.deleteSession(session)
+
+        XCTAssertFalse(FileManager.default.fileExists(atPath: retrySidecar.path))
+        XCTAssertEqual(try Data(contentsOf: externalFile), contents)
+        let commandsAfterRetry = await runner.commands()
+        XCTAssertTrue(commandsAfterRetry.isEmpty)
+    }
+
+    func testPendingLegacyCleanupRetryPreservesReusedSessionIDAndSidecars() async throws {
+        let fixture = try OpenCodeFixture(schema: .legacy)
+        defer { fixture.remove() }
+        let externalDirectory = FileManager.default.temporaryDirectory.appendingPathComponent(
+            "OpenCodeSessionDiffExternal-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: externalDirectory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: externalDirectory) }
+        let externalFile = externalDirectory.appendingPathComponent("orphan.json")
+        let externalContents = Data("External file must survive ID reuse".utf8)
+        try externalContents.write(to: externalFile)
+        let storage = fixture.root.appendingPathComponent("storage", isDirectory: true)
+        try FileManager.default.createDirectory(at: storage, withIntermediateDirectories: true)
+        let sidecarDirectory = storage.appendingPathComponent("session_diff")
+        try FileManager.default.createSymbolicLink(at: sidecarDirectory, withDestinationURL: externalDirectory)
+        let missingProject = fixture.root.appendingPathComponent("removed-project").path
+        try fixture.insertSession(id: "orphan", title: "Old orphan", schema: .legacy, directory: missingProject)
+        let runner = OpenCodeDeleteRunner()
+        let provider = fixture.provider(deleteRunner: { await runner.record($0) })
+        let session = fixture.session(id: "orphan", projectPath: missingProject)
+
+        do {
+            try await provider.deleteSession(session)
+            XCTFail("Refusing the symlink must leave a pending cleanup after database deletion")
+        } catch {
+            XCTAssertTrue(error.localizedDescription.contains("清理"))
+        }
+        XCTAssertEqual(try fixture.rowCount(inLegacyTable: "session", id: "orphan"), 0)
+        XCTAssertEqual(try Data(contentsOf: externalFile), externalContents)
+
+        try fixture.insertSession(
+            id: "orphan", title: "Reused orphan", schema: .legacy, directory: missingProject)
+        try fixture.insertLegacyPayload(sessionID: "orphan")
+        try FileManager.default.removeItem(at: sidecarDirectory)
+        try FileManager.default.createDirectory(at: sidecarDirectory, withIntermediateDirectories: true)
+        let newSidecar = sidecarDirectory.appendingPathComponent("orphan.json")
+        let newContents = Data("New session sidecar must survive the old cleanup retry".utf8)
+        try newContents.write(to: newSidecar)
+
+        try await provider.deleteSession(session)
+
+        XCTAssertEqual(try fixture.rowCount(inLegacyTable: "session", id: "orphan"), 1)
+        XCTAssertEqual(try fixture.rowCount(inLegacyTable: "message", id: "orphan-message"), 1)
+        XCTAssertEqual(try fixture.rowCount(inLegacyTable: "part", id: "orphan-part"), 1)
+        XCTAssertEqual(try fixture.rowCount(inLegacyTable: "todo", id: "orphan", column: "session_id"), 1)
+        XCTAssertEqual(try fixture.rowCount(inLegacyTable: "session_share", id: "orphan", column: "session_id"), 1)
+        let snapshot = try await provider.loadSessions(showSubagents: true)
+        let reusedSession = try XCTUnwrap(snapshot.sessions.first { $0.id == session.id })
+        XCTAssertEqual(reusedSession.title, "Reused orphan")
+        XCTAssertEqual(reusedSession.projectPath, session.projectPath)
+        XCTAssertEqual(try Data(contentsOf: newSidecar), newContents)
+        XCTAssertEqual(try Data(contentsOf: externalFile), externalContents)
+        let commands = await runner.commands()
+        XCTAssertTrue(commands.isEmpty)
+    }
+
+    func testDeleteLegacySessionWithExistingProjectDirectoryUsesLocalCleanup() async throws {
+        let fixture = try OpenCodeFixture(schema: .legacy)
+        defer { fixture.remove() }
+        try fixture.insertSession(id: "legacy-session", title: "Legacy session", schema: .legacy)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: fixture.root.path))
+        try fixture.insertLegacyPayload(sessionID: "legacy-session")
+        let runner = OpenCodeDeleteRunner()
+        let provider = fixture.provider(deleteRunner: { await runner.record($0) })
+
+        try await provider.deleteSession(fixture.session(id: "legacy-session"))
+
+        let commands = await runner.commands()
+        XCTAssertTrue(commands.isEmpty)
+        XCTAssertEqual(try fixture.rowCount(inLegacyTable: "session", id: "legacy-session"), 0)
+        XCTAssertEqual(try fixture.rowCount(inLegacyTable: "message", id: "legacy-session-message"), 0)
+        XCTAssertEqual(try fixture.rowCount(inLegacyTable: "part", id: "legacy-session-part"), 0)
+        XCTAssertEqual(try fixture.rowCount(inLegacyTable: "todo", id: "legacy-session", column: "session_id"), 0)
+        XCTAssertEqual(
+            try fixture.rowCount(inLegacyTable: "session_share", id: "legacy-session", column: "session_id"), 0)
+    }
+
     func testDeleteUsesExistingWorkingDirectoryWhenProjectDirectoryIsMissing() async throws {
         let fixture = try OpenCodeFixture(schema: .current)
         defer { fixture.remove() }
@@ -290,10 +610,21 @@ private struct OpenCodeFixture {
                         time_created INTEGER, time_updated INTEGER, time_archived INTEGER, parent_id TEXT
                     );
                     CREATE TABLE message (
-                        id TEXT PRIMARY KEY, session_id TEXT, data TEXT, time_created INTEGER
+                        id TEXT PRIMARY KEY, session_id TEXT REFERENCES session(id) ON DELETE CASCADE,
+                        data TEXT, time_created INTEGER
                     );
                     CREATE TABLE part (
-                        id TEXT PRIMARY KEY, session_id TEXT, message_id TEXT, type TEXT, data TEXT
+                        id TEXT PRIMARY KEY, session_id TEXT REFERENCES session(id) ON DELETE CASCADE,
+                        message_id TEXT REFERENCES message(id) ON DELETE CASCADE, type TEXT, data TEXT
+                    );
+                    CREATE TABLE todo (
+                        session_id TEXT NOT NULL REFERENCES session(id) ON DELETE CASCADE,
+                        content TEXT NOT NULL, status TEXT NOT NULL, priority TEXT NOT NULL,
+                        position INTEGER NOT NULL, PRIMARY KEY (session_id, position)
+                    );
+                    CREATE TABLE session_share (
+                        session_id TEXT PRIMARY KEY REFERENCES session(id) ON DELETE CASCADE,
+                        id TEXT NOT NULL, secret TEXT NOT NULL, url TEXT NOT NULL
                     );
                     """, on: database)
             }
@@ -401,6 +732,58 @@ private struct OpenCodeFixture {
         }
     }
 
+    func insertLegacyPayload(sessionID: String) throws {
+        try insertMessage(
+            id: sessionID + "-message", sessionID: sessionID, sequence: 1, role: "user", schema: .legacy)
+        try insertPart(
+            id: sessionID + "-part", messageID: sessionID + "-message", sessionID: sessionID,
+            ordinal: 0, type: "text", text: "Legacy body", schema: .legacy)
+        try executeSQL(
+            """
+            INSERT INTO todo (session_id, content, status, priority, position)
+            VALUES ('\(sessionID)', 'Fixture task', 'pending', 'medium', 0);
+            INSERT INTO session_share (session_id, id, secret, url)
+            VALUES ('\(sessionID)', 'share-\(sessionID)', 'fixture-secret', 'https://example.invalid/share');
+            """)
+    }
+
+    func executeSQL(_ sql: String) throws {
+        try withDatabase { try Self.execute(sql, on: $0) }
+    }
+
+    func rowCount(inLegacyTable table: String, id: String, column: String = "id") throws -> Int {
+        guard
+            [
+                "session", "message", "part", "todo", "session_share",
+                "session_v2", "session_message", "session_part",
+            ].contains(table),
+            ["id", "session_id"].contains(column)
+        else {
+            throw AgentSessionFailure(message: "Unknown fixture table or column: \(table).\(column)")
+        }
+        var count = 0
+        try withDatabase { database in
+            var statement: OpaquePointer?
+            let sql = "SELECT COUNT(*) FROM \(table) WHERE \(column) = ?"
+            let prepareResult = sqlite3_prepare_v2(database, sql, -1, &statement, nil)
+            guard prepareResult == SQLITE_OK, let statement else {
+                throw AgentSessionFailure(message: String(cString: sqlite3_errmsg(database)))
+            }
+            defer { sqlite3_finalize(statement) }
+            let bindResult = id.withCString { pointer in
+                sqlite3_bind_text(statement, 1, pointer, -1, Self.transient)
+            }
+            guard bindResult == SQLITE_OK else {
+                throw AgentSessionFailure(message: String(cString: sqlite3_errmsg(database)))
+            }
+            guard sqlite3_step(statement) == SQLITE_ROW else {
+                throw AgentSessionFailure(message: String(cString: sqlite3_errmsg(database)))
+            }
+            count = Int(sqlite3_column_int64(statement, 0))
+        }
+        return count
+    }
+
     private func withDatabase(_ body: (OpaquePointer) throws -> Void) throws {
         try Self.withDatabase(at: databaseURL, body)
     }
@@ -411,6 +794,7 @@ private struct OpenCodeFixture {
             throw AgentSessionFailure(message: "Unable to create SQLite fixture")
         }
         defer { sqlite3_close(database) }
+        try execute("PRAGMA foreign_keys = ON", on: database)
         try body(database)
     }
 
@@ -423,4 +807,6 @@ private struct OpenCodeFixture {
             throw AgentSessionFailure(message: message)
         }
     }
+
+    private static let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
 }

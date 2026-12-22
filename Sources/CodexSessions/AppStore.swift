@@ -56,6 +56,57 @@ private struct CachedAgentSessionSnapshot {
     }
 }
 
+enum ClaudeCodeDiagnosticRecorder {
+    static func make(log: DiagnosticLog?) -> @Sendable (String, [String: String]) -> Void {
+        { event, fields in
+            guard let log else { return }
+            let safeEvent =
+                event.range(
+                    of: "^[A-Za-z][A-Za-z0-9_.-]{0,79}$", options: .regularExpression) != nil ? event : "event"
+            var sanitizedFields: [String: String] = [:]
+            for (key, value) in fields {
+                let normalizedKey = key.lowercased().filter { $0.isLetter || $0.isNumber }
+                if let tokenKey = tokenFieldName(for: normalizedKey) {
+                    sanitizedFields[tokenKey] = log.projectToken(for: value)
+                } else if safeStringFieldNames.contains(normalizedKey),
+                    value.range(of: "^[A-Za-z0-9_.-]{1,100}$", options: .regularExpression) != nil
+                {
+                    sanitizedFields[key] = value
+                } else if booleanFieldNames.contains(normalizedKey), value == "true" || value == "false" {
+                    sanitizedFields[key] = value
+                } else if isNumericField(normalizedKey), Int(value) != nil {
+                    sanitizedFields[key] = value
+                }
+            }
+            log.record("claude.provider.\(safeEvent)", fields: sanitizedFields)
+        }
+    }
+
+    private static let safeStringFieldNames: Set<String> = [
+        "mode", "stage", "outcome", "assettype", "itemkind", "reason", "errordomain", "agentid", "failurekind",
+        "errorcode",
+    ]
+    private static let booleanFieldNames: Set<String> = ["recognized", "forced", "isbatch", "isarchivedbatch"]
+
+    private static func isNumericField(_ key: String) -> Bool {
+        key == "index" || key == "depth" || key.hasSuffix("count") || key.hasSuffix("index")
+    }
+
+    private static func tokenFieldName(for key: String) -> String? {
+        switch key {
+        case "sessionid", "sessionidentifier", "targetid": return "session_id_token"
+        case "projectpath", "projectdirectory": return "project_token"
+        case "transcriptpath", "transcriptfile": return "transcript_path_token"
+        case "sidecarpath", "sidecardirectory": return "sidecar_path_token"
+        case "assetpath", "assetfile": return "asset_path_token"
+        case "entrypath", "entryfile", "filename": return "entry_path_token"
+        case "file", "filepath", "path", "url": return "path_token"
+        case "directory", "directorypath": return "directory_path_token"
+        default: return nil
+        }
+    }
+}
+
 @MainActor
 final class AppStore: ObservableObject {
     @Published private(set) var selectedAgent: AgentID = .codex
@@ -178,9 +229,15 @@ final class AppStore: ObservableObject {
         preferencesFile = PreferencesFile(url: preferencesLocation)
         terminalLauncher = TerminalLauncher(preferencesURL: preferencesLocation)
         self.repository = repository
+        let effectiveDiagnosticLog = demoMode ? nil : diagnosticLog
         self.agentProviderRegistry =
             agentProviderRegistry
-            ?? (try? AgentProviderRegistry(providers: [ClaudeCodeSessionProvider(), OpenCodeSessionProvider()]))
+            ?? (try? AgentProviderRegistry(
+                providers: [
+                    ClaudeCodeSessionProvider(
+                        diagnosticRecorder: ClaudeCodeDiagnosticRecorder.make(log: effectiveDiagnosticLog)),
+                    OpenCodeSessionProvider(),
+                ]))
         var startupError: Error?
         var startupErrorFields: [String: String]?
         if !isDemo {
@@ -953,11 +1010,11 @@ final class AppStore: ObservableObject {
             return confirmation.sessions.contains { target in
                 sessions.contains { $0.id == target.id && $0.agentID == selectedAgent }
             }
-        case .missingOpenCodeProject(let projectPath):
-            guard selectedAgent == .openCode, !isProjectDirectoryPresent(at: projectPath) else { return false }
+        case .missingProject(let projectPath, let agent):
+            guard selectedAgent == agent, !isProjectDirectoryPresent(at: projectPath) else { return false }
             let canonicalPath = ProjectPath.canonical(projectPath)
             let projectSessions = sessions.filter {
-                $0.agentID == .openCode && ProjectPath.canonical($0.projectPath) == canonicalPath
+                $0.agentID == agent && ProjectPath.canonical($0.projectPath) == canonicalPath
             }
             let targetsByID = Dictionary(
                 confirmation.sessions.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
@@ -985,11 +1042,17 @@ final class AppStore: ObservableObject {
     }
 
     @discardableResult
-    func requestOpenCodeProjectSessionDeletion(_ path: String) -> Bool {
-        guard !isDemo, selectedAgent == .openCode, selectedAgentCapabilities.contains(.delete),
-            !isLoading, !isMutatingSession, errorMessage == nil, pendingSessionDeletion == nil,
+    func requestMissingProjectSessionDeletion(path: String) -> Bool {
+        let agent = selectedAgent
+        guard !isDemo, selectedAgentCapabilities.contains(.delete),
+            !isLoading, !isMutatingSession, !isLaunching, errorMessage == nil, pendingSessionDeletion == nil,
             !isProjectDirectoryPresent(at: path)
         else { return false }
+        if agent == .claudeCode,
+            !(agentProviderRegistry?.provider(for: agent) is any ForceDeletingAgentSessionProvider)
+        {
+            return false
+        }
 
         let canonicalPath = ProjectPath.canonical(path)
         guard !canonicalPath.isEmpty,
@@ -997,14 +1060,20 @@ final class AppStore: ObservableObject {
         else { return false }
 
         let projectSessions = sessions.filter {
-            $0.agentID == .openCode && ProjectPath.canonical($0.projectPath) == canonicalPath
+            $0.agentID == agent && ProjectPath.canonical($0.projectPath) == canonicalPath
         }
         guard !projectSessions.isEmpty else { return false }
 
         pendingSessionDeletion = SessionDeletionRequest(
             sessions: projectSessions, connectionID: connectionID,
-            missingOpenCodeProjectPath: canonicalPath)
+            missingProjectPath: canonicalPath, agent: agent)
         return true
+    }
+
+    @discardableResult
+    func requestOpenCodeProjectSessionDeletion(_ path: String) -> Bool {
+        guard selectedAgent == .openCode else { return false }
+        return requestMissingProjectSessionDeletion(path: path)
     }
 
     private func preserveAttachedThreadDeletionDetails(_ identifiers: [String], connectionID: UUID) {
@@ -1062,29 +1131,193 @@ final class AppStore: ObservableObject {
     }
 
     func confirmSessionDeletion(_ confirmation: SessionDeletionRequest) async {
-        await performSessionDeletion(confirmation, forceClaudeSidecar: false)
+        await performSessionDeletion(
+            confirmation, forceClaudeSidecar: confirmation.missingProjectAgent == .claudeCode)
+    }
+
+    private func recordDeletionDiagnostic(
+        _ event: String,
+        agent: AgentID,
+        session: SessionRecord? = nil,
+        sessionID: String? = nil,
+        projectPath: String? = nil,
+        blockerID: String? = nil,
+        fields: [String: String] = [:]
+    ) {
+        guard let diagnosticLog else { return }
+        var safeFields: [String: String] = ["agent_id": agent.rawValue]
+        for (key, value) in fields {
+            let normalizedKey = key.lowercased().filter { $0.isLetter || $0.isNumber }
+            if normalizedKey == "blockerid" {
+                safeFields["blocking_session_id_token"] = diagnosticLog.projectToken(for: value)
+            } else if normalizedKey == "requestid", UUID(uuidString: value) != nil {
+                safeFields["request_id"] = value
+            } else if Self.deletionDiagnosticSafeStringFields.contains(normalizedKey),
+                value.range(of: "^[A-Za-z0-9_.-]{1,100}$", options: .regularExpression) != nil
+            {
+                safeFields[key] = value
+            } else if Self.deletionDiagnosticBooleanFields.contains(normalizedKey),
+                value == "true" || value == "false"
+            {
+                safeFields[key] = value
+            } else if Self.isDeletionDiagnosticNumericField(normalizedKey), Int(value) != nil {
+                safeFields[key] = value
+            }
+        }
+        if let session {
+            safeFields["session_id_token"] = diagnosticLog.projectToken(for: session.id)
+            safeFields["project_token"] = diagnosticLog.projectToken(for: session.projectPath)
+        } else {
+            if let sessionID { safeFields["session_id_token"] = diagnosticLog.projectToken(for: sessionID) }
+            if let projectPath { safeFields["project_token"] = diagnosticLog.projectToken(for: projectPath) }
+        }
+        if let blockerID { safeFields["blocking_session_id_token"] = diagnosticLog.projectToken(for: blockerID) }
+        diagnosticLog.record("session.delete.\(event)", fields: safeFields)
+    }
+
+    private static let deletionDiagnosticSafeStringFields: Set<String> = [
+        "outcome", "reason", "failurekind", "errortype", "errordomain", "errorcode", "rpccode", "stage", "mode",
+    ]
+    private static let deletionDiagnosticBooleanFields: Set<String> = ["isbatch", "isarchivedbatch", "forcesidecar"]
+
+    private static func isDeletionDiagnosticNumericField(_ key: String) -> Bool {
+        key == "index" || key == "depth" || key.hasSuffix("count") || key.hasSuffix("index")
+    }
+
+    private func deletionErrorDiagnosticFields(_ error: Error, kind: String) -> [String: String] {
+        var fields = AppDiagnostics.errorFields(error)
+        fields["failure_kind"] = kind
+        let nativeError = error as NSError
+        if nativeError.domain.range(of: "^[A-Za-z][A-Za-z0-9_.-]{0,99}$", options: .regularExpression) != nil {
+            fields["error_domain"] = nativeError.domain
+        }
+        fields["error_code"] = String(nativeError.code)
+        return fields
+    }
+
+    private enum ClaudeForceDeletionHandlerReason: String {
+        case validated
+        case confirmationIDMismatch = "confirmation_id_mismatch"
+        case demoMode = "demo_mode"
+        case connectionChanged = "connection_changed"
+        case singleTargetRequired = "single_target_required"
+        case batchNotSupported = "batch_not_supported"
+        case attachedThreadNotSupported = "attached_thread_not_supported"
+        case wrongAgent = "wrong_agent"
+        case deleteCapabilityUnavailable = "delete_capability_unavailable"
+        case deletionUnavailable = "deletion_unavailable"
+        case unsupportedRequestSource = "unsupported_request_source"
+        case sessionChanged = "session_changed"
+        case confirmationInvalid = "confirmation_invalid"
+        case forceProviderUnavailable = "force_provider_unavailable"
     }
 
     func confirmClaudeForceDeletion(_ confirmation: SessionDeletionRequest) async {
-        guard let pending = pendingClaudeForceDeletion, pending.id == confirmation.id,
-            confirmation.connectionID == connectionID,
-            confirmation.sessions.count == 1,
-            !confirmation.isBatch,
-            !confirmation.isAttachedThread,
-            selectedAgent == .claudeCode,
-            canConfirmSessionDeletion(confirmation),
+        func reject(_ reason: ClaudeForceDeletionHandlerReason, message: String) {
+            if pendingClaudeForceDeletion?.id == confirmation.id {
+                pendingClaudeForceDeletion = nil
+            }
+            errorMessage = message
+            recordDeletionDiagnostic(
+                "force_confirmation.rejected", agent: .claudeCode,
+                fields: [
+                    "reason": reason.rawValue,
+                    "failure_kind": reason.rawValue,
+                ])
+        }
+
+        // SwiftUI may clear the pending request while dismissing the alert before
+        // delivering its already-scheduled confirmation action. Only compare IDs
+        // when another pending request still exists.
+        if let pending = pendingClaudeForceDeletion, pending.id != confirmation.id {
+            reject(
+                .confirmationIDMismatch,
+                message: L10n.string("强制删除确认已失效，请刷新会话列表后重试。"))
+            return
+        }
+        guard !isDemo else {
+            reject(
+                .demoMode, message: L10n.string("演示模式不删除真实会话。"))
+            return
+        }
+        guard confirmation.connectionID == connectionID else {
+            reject(
+                .connectionChanged,
+                message: L10n.string("连接已变化，未执行强制删除。请刷新会话列表后重试。"))
+            return
+        }
+        guard confirmation.sessions.count == 1 else {
+            reject(
+                .singleTargetRequired,
+                message: L10n.string("强制删除确认只能用于单个会话。"))
+            return
+        }
+        guard !confirmation.isBatch else {
+            reject(
+                .batchNotSupported, message: L10n.string("强制删除不支持批量会话。"))
+            return
+        }
+        guard !confirmation.isAttachedThread else {
+            reject(
+                .attachedThreadNotSupported,
+                message: L10n.string("强制删除不支持附属会话。"))
+            return
+        }
+        guard selectedAgent == .claudeCode else {
+            reject(
+                .wrongAgent, message: L10n.string("请切换到 Claude Code 后再确认强制删除。"))
+            return
+        }
+        guard selectedAgentCapabilities.contains(.delete) else {
+            reject(
+                .deleteCapabilityUnavailable,
+                message: L10n.string("Claude Code 会话删除功能当前不可用。"))
+            return
+        }
+        guard canDeleteSession else {
+            reject(
+                .deletionUnavailable,
+                message: L10n.string("当前有其他操作正在进行，无法确认强制删除。"))
+            return
+        }
+        guard case .listedSessions = confirmation.source else {
+            reject(
+                .unsupportedRequestSource,
+                message: L10n.string("当前删除请求不支持 Claude 强制删除确认。"))
+            return
+        }
+        guard
             confirmation.sessions.allSatisfy({ target in
                 sessions.contains { $0.agentID == .claudeCode && ThreadMetadata(session: $0) == target }
-            }),
-            agentProviderRegistry?.provider(for: .claudeCode) is any ForceDeletingAgentSessionProvider
-        else { return }
+            })
+        else {
+            reject(
+                .sessionChanged,
+                message: L10n.string("会话信息已变化，未执行强制删除。请刷新后重新确认。"))
+            return
+        }
+        guard canConfirmSessionDeletion(confirmation) else {
+            reject(
+                .confirmationInvalid,
+                message: L10n.string("强制删除确认已失效，请刷新会话列表后重试。"))
+            return
+        }
+        guard agentProviderRegistry?.provider(for: .claudeCode) is any ForceDeletingAgentSessionProvider else {
+            reject(
+                .forceProviderUnavailable,
+                message: L10n.string("Claude Code 强制删除服务当前不可用。"))
+            return
+        }
+        recordDeletionDiagnostic(
+            "force_confirmation.accepted", agent: .claudeCode,
+            fields: ["reason": ClaudeForceDeletionHandlerReason.validated.rawValue])
         await performSessionDeletion(confirmation, forceClaudeSidecar: true)
     }
 
     private func performSessionDeletion(_ confirmation: SessionDeletionRequest, forceClaudeSidecar: Bool) async {
         guard !isDemo, canDeleteSession else { return }
         guard canConfirmSessionDeletion(confirmation) else {
-            if confirmation.missingOpenCodeProjectPath != nil {
+            if confirmation.missingProjectPath != nil {
                 pendingSessionDeletion = nil
                 errorMessage = L10n.string(
                     "项目目录或关联会话已变化，未执行删除。请刷新后重新确认。")
@@ -1138,20 +1371,51 @@ final class AppStore: ObservableObject {
         var blockingAttachedThreadIDs: [String] = []
         var unknownDetail: String?
         var forceDeleteConfirmation: SessionDeletionRequest?
+        recordDeletionDiagnostic(
+            "request.start", agent: agent, sessionID: confirmation.session.id,
+            fields: [
+                "request_id": request.uuidString,
+                "target_count": String(targets.count),
+                "is_batch": String(confirmation.isBatch),
+                "is_archived_batch": String(confirmation.isArchivedBatch),
+                "force_sidecar": String(forceClaudeSidecar),
+            ])
         for (index, target) in targets.enumerated() {
             guard deletionRequest == request, connectionID == sourceConnection else { return }
+            let targetSession = sessions.first(where: { $0.id == target.id && $0.agentID == agent })
+            recordDeletionDiagnostic(
+                "target.start", agent: agent, session: targetSession, sessionID: target.id,
+                fields: [
+                    "request_id": request.uuidString,
+                    "target_index": String(index + 1),
+                    "target_count": String(targets.count),
+                    "force_sidecar": String(forceClaudeSidecar),
+                ])
             if deletedSessionIDs.contains(target.id) {
                 alreadyDeletedCount += 1
+                recordDeletionDiagnostic(
+                    "target.skipped", agent: agent, session: targetSession, sessionID: target.id,
+                    fields: ["request_id": request.uuidString, "outcome": "already_deleted"])
                 continue
             }
             if Task.isCancelled {
                 failures.append(L10n.string("操作已中断，尚未请求的会话保持原样。"))
+                recordDeletionDiagnostic(
+                    "target.skipped", agent: agent, session: targetSession, sessionID: target.id,
+                    fields: ["request_id": request.uuidString, "outcome": "cancelled_before_request"])
                 break
             }
             deletingSessionID = target.id
             deletionProgressText = L10n.string("正在删除 %ld/%ld", index + 1, targets.count)
             deletionAwaitingReply = true
-            let targetSession = sessions.first(where: { $0.id == target.id && $0.agentID == agent })
+            recordDeletionDiagnostic(
+                "provider.start", agent: agent, session: targetSession, sessionID: target.id,
+                fields: [
+                    "request_id": request.uuidString,
+                    "target_index": String(index + 1),
+                    "target_count": String(targets.count),
+                    "force_sidecar": String(forceClaudeSidecar),
+                ])
             do {
                 if let repository {
                     try await repository.deleteSession(id: target.id)
@@ -1171,16 +1435,42 @@ final class AppStore: ObservableObject {
                 }
                 guard deletionRequest == request, connectionID == sourceConnection else { return }
                 deletionAwaitingReply = false
+                recordDeletionDiagnostic(
+                    "provider.end", agent: agent, session: targetSession, sessionID: target.id,
+                    fields: [
+                        "request_id": request.uuidString,
+                        "target_index": String(index + 1),
+                        "outcome": "success",
+                    ])
                 mergeDeletionBaseline(baseline)
                 removeDeletedSessions([target.id])
                 deletedCount += 1
+                recordDeletionDiagnostic(
+                    "target.success", agent: agent, session: targetSession, sessionID: target.id,
+                    fields: [
+                        "request_id": request.uuidString,
+                        "target_index": String(index + 1),
+                        "target_count": String(targets.count),
+                        "outcome": "deleted",
+                    ])
             } catch {
                 guard deletionRequest == request, connectionID == sourceConnection else { return }
                 deletionAwaitingReply = false
+                recordDeletionDiagnostic(
+                    "provider.end", agent: agent, session: targetSession, sessionID: target.id,
+                    fields: ["request_id": request.uuidString, "outcome": "failure"]
+                        .merging(deletionErrorDiagnosticFields(error, kind: "provider_error")) { _, new in new })
                 if deletedSessionIDs.contains(target.id) {
                     mergeDeletionBaseline(baseline)
                     alreadyDeletedCount += 1
+                    recordDeletionDiagnostic(
+                        "target.success", agent: agent, session: targetSession, sessionID: target.id,
+                        fields: ["request_id": request.uuidString, "outcome": "confirmed_by_notification"])
                 } else if error is AgentSessionFailure {
+                    recordDeletionDiagnostic(
+                        "target.failure", agent: agent, session: targetSession, sessionID: target.id,
+                        fields: ["request_id": request.uuidString]
+                            .merging(deletionErrorDiagnosticFields(error, kind: "provider_failure")) { _, new in new })
                     failures.append("\(target.displayTitle)：\(error.localizedDescription)")
                     activeDeletionProgress?.failures[target.id] = "\(target.displayTitle)：\(error.localizedDescription)"
                     if confirmation.isArchivedBatch { break }
@@ -1194,21 +1484,47 @@ final class AppStore: ObservableObject {
                     {
                         forceDeleteConfirmation = SessionDeletionRequest(
                             session: targetSession, connectionID: sourceConnection)
+                        recordDeletionDiagnostic(
+                            "force_confirmation.required", agent: agent, session: targetSession,
+                            sessionID: target.id,
+                            fields: [
+                                "request_id": request.uuidString,
+                                "failure_kind": "unknown_sidecar_contents",
+                                "target_count": String(targets.count),
+                            ])
                         break
                     }
+                    recordDeletionDiagnostic(
+                        "target.failure", agent: agent, session: targetSession, sessionID: target.id,
+                        fields: [
+                            "request_id": request.uuidString, "failure_kind": "unknown_sidecar_contents",
+                        ])
                     failures.append("\(target.displayTitle)：\(error.localizedDescription)")
                     activeDeletionProgress?.failures[target.id] = "\(target.displayTitle)：\(error.localizedDescription)"
                     if confirmation.isArchivedBatch { break }
                 } else if provider == nil, let failure = error as? AppServerFailure, failure.code != nil {
+                    recordDeletionDiagnostic(
+                        "target.failure", agent: agent, session: targetSession, sessionID: target.id,
+                        fields: ["request_id": request.uuidString]
+                            .merging(deletionErrorDiagnosticFields(error, kind: "app_server_rejection")) { _, new in new
+                            })
                     failures.append("\(target.displayTitle)：\(error.localizedDescription)")
                     activeDeletionProgress?.failures[target.id] = "\(target.displayTitle)：\(error.localizedDescription)"
                     if let identifier = Self.blockingAttachedThreadID(from: failure),
                         !blockingAttachedThreadIDs.contains(identifier)
                     {
                         blockingAttachedThreadIDs.append(identifier)
+                        recordDeletionDiagnostic(
+                            "attached_thread.blocker", agent: agent, session: targetSession,
+                            sessionID: target.id, blockerID: identifier,
+                            fields: ["request_id": request.uuidString, "failure_kind": "attached_thread"])
                     }
                     if confirmation.isArchivedBatch { break }
                 } else {
+                    recordDeletionDiagnostic(
+                        "target.outcome_unknown", agent: agent, session: targetSession, sessionID: target.id,
+                        fields: ["request_id": request.uuidString]
+                            .merging(deletionErrorDiagnosticFields(error, kind: "outcome_unknown")) { _, new in new })
                     var uncertainBaseline = baseline
                     uncertainBaseline.outcomeUnknown = true
                     mergeDeletionBaseline(uncertainBaseline)
@@ -1219,10 +1535,32 @@ final class AppStore: ObservableObject {
         }
         if let forceDeleteConfirmation {
             pendingClaudeForceDeletion = forceDeleteConfirmation
+            recordDeletionDiagnostic(
+                "request.awaiting_force_confirmation", agent: agent,
+                sessionID: forceDeleteConfirmation.session.id,
+                fields: [
+                    "request_id": request.uuidString,
+                    "target_count": String(targets.count),
+                    "confirmed_count": String(deletedCount + alreadyDeletedCount),
+                    "failure_count": String(failures.count),
+                    "unsent_count": String(max(0, targets.count - deletedCount - alreadyDeletedCount - 1)),
+                    "failure_kind": "unknown_sidecar_contents",
+                ])
             return
         }
         let confirmedCount = deletedCount + alreadyDeletedCount
         if let unknownDetail {
+            recordDeletionDiagnostic(
+                "request.summary", agent: agent, sessionID: deletingSessionID,
+                fields: [
+                    "request_id": request.uuidString,
+                    "outcome": "unknown",
+                    "target_count": String(targets.count),
+                    "confirmed_count": String(confirmedCount),
+                    "failure_count": String(failures.count),
+                    "unknown_count": "1",
+                    "unsent_count": String(max(0, targets.count - confirmedCount - failures.count - 1)),
+                ])
             let summary =
                 activeDeletionProgress?.summary(deletedIDs: deletedSessionIDs, uncertainID: deletingSessionID) ?? ""
             syncActiveSessionSnapshot()
@@ -1232,13 +1570,33 @@ final class AppStore: ObservableObject {
             preserveAttachedThreadDeletionDetails(blockingAttachedThreadIDs, connectionID: sourceConnection)
             return
         }
+        let unsentCount = max(0, targets.count - confirmedCount - failures.count)
+        recordDeletionDiagnostic(
+            "request.summary", agent: agent, sessionID: confirmation.session.id,
+            fields: [
+                "request_id": request.uuidString,
+                "outcome": failures.isEmpty ? "confirmed" : "partial_failure",
+                "target_count": String(targets.count),
+                "confirmed_count": String(confirmedCount),
+                "failure_count": String(failures.count),
+                "unknown_count": "0",
+                "unsent_count": String(unsentCount),
+            ])
         guard confirmedCount > 0 else {
             errorMessage = L10n.string("删除会话失败：%@", failures.joined(separator: "\n"))
             preserveAttachedThreadDeletionDetails(blockingAttachedThreadIDs, connectionID: sourceConnection)
             return
         }
+        if let projectPath = confirmation.missingProjectPath, failures.isEmpty,
+            confirmedCount == targets.count
+        {
+            removeProjectFromSidebar(projectPath)
+        }
         do {
             deletionProgressText = L10n.string("正在更新会话列表")
+            recordDeletionDiagnostic(
+                "refresh.start", agent: agent, sessionID: confirmation.session.id,
+                fields: ["request_id": request.uuidString, "reason": "post_delete"])
             diagnostics.recordRefreshStarted(reason: "post_delete", showSubagents: true)
             let eventRevision = sessionEventRevision
             let snapshot = try await loadSessionSnapshot(agent: agent, showSubagents: true)
@@ -1246,6 +1604,12 @@ final class AppStore: ObservableObject {
             guard deletionRequest == request, connectionID == sourceConnection else { return }
             acceptCompleteSnapshot(snapshot, since: eventRevision)
             recordSessionDiagnostics(reason: "post_delete")
+            recordDeletionDiagnostic(
+                "refresh.success", agent: agent, sessionID: confirmation.session.id,
+                fields: [
+                    "request_id": request.uuidString,
+                    "session_count": String(snapshot.sessions.count),
+                ])
             if failures.isEmpty {
                 if confirmation.isAttachedThread {
                     showToast(L10n.string("此附属会话已永久删除，可再次删除原会话"))
@@ -1284,6 +1648,11 @@ final class AppStore: ObservableObject {
         } catch {
             diagnostics.recordRefreshFailure(error, reason: "post_delete")
             guard deletionRequest == request, connectionID == sourceConnection else { return }
+            recordDeletionDiagnostic(
+                "refresh.failure", agent: agent, sessionID: confirmation.session.id,
+                fields: ["request_id": request.uuidString]
+                    .merging(deletionErrorDiagnosticFields(error, kind: "post_delete_refresh_failure")) { _, new in new
+                    })
             warnings = [L10n.string("会话已删除，但列表尚未完全更新。请手动刷新以确认派生子会话。")]
             let summary =
                 targets.count == 1
@@ -1720,6 +2089,10 @@ final class AppStore: ObservableObject {
 
     func removeProject(_ path: String) {
         guard !isMutatingSession, !isLoading else { return }
+        removeProjectFromSidebar(path)
+    }
+
+    private func removeProjectFromSidebar(_ path: String) {
         let canonicalPath = ProjectPath.canonical(path)
         preferences.removedProjects = Set(preferences.removedProjects.map(ProjectPath.canonical))
         preferences.removedProjects.insert(canonicalPath)

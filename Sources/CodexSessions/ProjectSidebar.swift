@@ -17,8 +17,10 @@ struct ProjectSidebar: View {
 
     var body: some View {
         let projects = ProjectSearch.filter(store.projects, query: projectSearchText)
-        let favoriteProjects = projects.filter(\.isFavorite)
-        let otherProjects = projects.filter { !$0.isFavorite }
+        let missingProjects = store.isDemo ? [] : projects.filter { !$0.exists }
+        let availableProjects = projects.filter { store.isDemo || $0.exists }
+        let favoriteProjects = availableProjects.filter(\.isFavorite)
+        let otherProjects = availableProjects.filter { !$0.isFavorite }
         let branchRefreshRequest = ProjectBranchRefreshRequest(
             agent: store.selectedAgent, paths: projects.map { ProjectPath.canonical($0.path) }.sorted(),
             revision: store.refreshRevision, isActive: scenePhase == .active)
@@ -39,6 +41,11 @@ struct ProjectSidebar: View {
                         }
                         .tag(SidebarSelection.scope(scope))
                         .padding(.vertical, 3)
+                    }
+                }
+                if !missingProjects.isEmpty {
+                    Section("目录缺失") {
+                        ForEach(missingProjects) { project in projectRow(project) }
                     }
                 }
                 if !favoriteProjects.isEmpty {
@@ -162,25 +169,27 @@ struct ProjectSidebar: View {
 
     private func projectRow(_ project: ProjectRecord) -> some View {
         let archivedSessionCount = project.archivedSessionCount
-        let isMissingOpenCodeProject = store.selectedAgent == .openCode && !project.exists && !store.isDemo
+        let isMissingProject = !project.exists && !store.isDemo
 
         return HStack(alignment: .top, spacing: 9) {
             Image(systemName: project.exists || store.isDemo ? "folder" : "folder.badge.questionmark")
-                .foregroundStyle(project.exists || store.isDemo ? Color.accentColor : Color.secondary).padding(.top, 2)
+                .foregroundStyle(project.exists || store.isDemo ? Color.accentColor : Color.orange).padding(.top, 2)
+                .accessibilityLabel(isMissingProject ? L10n.string("项目目录已不存在") : project.name)
+                .accessibilityIdentifier(isMissingProject ? "missing-project-directory" : "project-directory")
+                .help(isMissingProject ? L10n.string("项目目录已不存在") : project.path)
             VStack(alignment: .leading, spacing: 4) {
                 Text(project.name)
                     .lineLimit(1)
-                    .foregroundStyle(isMissingOpenCodeProject ? Color.secondary : Color.primary)
+                    .foregroundStyle(isMissingProject ? Color.secondary : Color.primary)
+                if isMissingProject {
+                    Text(L10n.string("缺失"))
+                        .font(.system(size: 9, weight: .semibold))
+                        .foregroundStyle(.orange)
+                }
                 Text(ProjectPath.abbreviated(URL(fileURLWithPath: project.path).deletingLastPathComponent().path))
                     .font(.system(size: 10))
-                    .foregroundStyle(isMissingOpenCodeProject ? Color.secondary.opacity(0.75) : Color.secondary)
+                    .foregroundStyle(isMissingProject ? Color.secondary.opacity(0.75) : Color.secondary)
                     .lineLimit(1).truncationMode(.middle)
-                if isMissingOpenCodeProject {
-                    Label("目录已不存在", systemImage: "exclamationmark.circle")
-                        .font(.system(size: 10))
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                }
                 if let branch = branchSubtitle(for: project) {
                     HStack(spacing: 4) {
                         Image(systemName: "arrow.triangle.branch")
@@ -214,38 +223,38 @@ struct ProjectSidebar: View {
                     .padding(.top, 1)
                     .fixedSize(horizontal: true, vertical: false)
             }
-            if isMissingOpenCodeProject {
+            if isMissingProject, project.sessionCount + archivedSessionCount > 0 {
                 Button(role: .destructive) {
-                    _ = store.requestOpenCodeProjectSessionDeletion(project.path)
+                    _ = store.requestMissingProjectSessionDeletion(path: project.path)
                 } label: {
                     Image(systemName: "trash")
                         .font(.caption)
                 }
                 .buttonStyle(.borderless)
                 .fixedSize(horizontal: true, vertical: false)
-                .disabled(store.isLoading || store.isMutatingSession || store.errorMessage != nil)
-                .accessibilityLabel(L10n.string("删除此项目关联的 OpenCode 会话和对话"))
-                .accessibilityIdentifier("delete-opencode-project-sessions")
+                .disabled(
+                    !store.canDeleteSession || store.isLoading || store.isMutatingSession || store.errorMessage != nil
+                )
+                .accessibilityLabel(L10n.string("删除此缺失项目的全部会话"))
+                .accessibilityIdentifier("delete-missing-project-sessions")
                 .help(
-                    L10n.string("永久删除此缺失目录关联的 OpenCode 会话及对话，不删除项目文件夹。"))
+                    L10n.string("删除此目录已不存在的项目关联的全部会话；全部成功后从侧栏移除项目。"))
             }
-            Button(role: .destructive) {
-                pendingProjectRemoval = project
-            } label: {
-                Image(systemName: "minus.circle")
-                    .font(.caption)
-                    .foregroundStyle(isMissingOpenCodeProject ? Color.red : Color.secondary)
+            if !isMissingProject {
+                Button(role: .destructive) {
+                    pendingProjectRemoval = project
+                } label: {
+                    Image(systemName: "minus.circle")
+                        .font(.caption)
+                        .foregroundStyle(Color.secondary)
+                }
+                .buttonStyle(.borderless)
+                .fixedSize(horizontal: true, vertical: false)
+                .disabled(store.isLoading || store.isMutatingSession)
+                .accessibilityLabel(L10n.string("从项目侧栏移除 %@", project.name))
+                .accessibilityIdentifier("remove-project")
+                .help(L10n.string("从 SessioX 项目侧栏移除"))
             }
-            .buttonStyle(.borderless)
-            .fixedSize(horizontal: true, vertical: false)
-            .disabled(store.isLoading || store.isMutatingSession)
-            .accessibilityLabel(L10n.string("从项目侧栏移除 %@", project.name))
-            .accessibilityIdentifier("remove-project")
-            .help(
-                isMissingOpenCodeProject
-                    ? L10n.string("仅从 SessioX 侧栏移除项目，不删除 OpenCode 会话或对话。")
-                    : L10n.string("从 SessioX 项目侧栏移除")
-            )
         }
         .frame(minWidth: 173, maxWidth: .infinity, alignment: .leading)
         .modifier(ProjectSidebarRowDiagnostics(store: store, project: project))
@@ -253,6 +262,12 @@ struct ProjectSidebar: View {
         .help(project.path)
         .contextMenu {
             let isFavorite = store.preferences.favoriteProjectPaths(for: store.selectedAgent).contains(project.path)
+            if isMissingProject {
+                Button(L10n.string("从项目侧栏移除 %@", project.name), systemImage: "minus.circle", role: .destructive) {
+                    pendingProjectRemoval = project
+                }
+                .disabled(store.isLoading || store.isMutatingSession)
+            }
             Button(
                 L10n.string(isFavorite ? "取消收藏" : "收藏此项目"),
                 systemImage: isFavorite ? "star.slash" : "star"

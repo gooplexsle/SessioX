@@ -1,13 +1,15 @@
 import Foundation
 import SQLite3
 
-/// Reads OpenCode's local SQLite database without mutating it. SessioX archive
-/// state is stored separately so OpenCode's own database remains untouched.
+/// Reads OpenCode's local SQLite database and stores archive state separately.
+/// Legacy-only sessions absent from the current CLI database can be deleted
+/// locally; sessions present in session_v2 use the official CLI.
 public actor OpenCodeSessionProvider: AgentSessionProvider {
     nonisolated public let databaseURL: URL
     nonisolated public let archiveMetadataURL: URL
     private let deleteRunner: @Sendable (AgentResumeCommand) async throws -> Void
     private var successfullyDeletedIdentities: Set<ArchiveIdentity> = []
+    private var pendingLegacyCleanups: [ArchiveIdentity: Set<ArchiveIdentity>] = [:]
 
     public init(
         databaseURL: URL? = nil,
@@ -123,6 +125,14 @@ public actor OpenCodeSessionProvider: AgentSessionProvider {
             throw AgentSessionFailure(message: "该会话不是有效的 OpenCode 本机会话。")
         }
         let requestedIdentity = ArchiveIdentity(sessionID: session.id, projectPath: session.projectPath)
+        let pendingRoots = pendingLegacyCleanups.compactMap { root, identities in
+            root == requestedIdentity || identities.contains(requestedIdentity) ? root : nil
+        }
+        for root in pendingRoots { try completeLegacyCleanup(for: root) }
+        // This call is retrying cleanup for an already-deleted identity. Stop
+        // here even if OpenCode has since reused that ID, so the retry cannot
+        // fall through and delete the new session.
+        if !pendingRoots.isEmpty { return }
         if successfullyDeletedIdentities.contains(requestedIdentity) {
             // The official CLI deletes descendants with their parent. Confirm
             // the ID has not since been reused before treating another target
@@ -137,6 +147,19 @@ public actor OpenCodeSessionProvider: AgentSessionProvider {
         let root = try validatedSessionRow(for: session)
         guard Self.isSafeSessionID(root.id) else {
             throw AgentSessionFailure(message: "OpenCode 会话 ID 格式无效，未执行删除。")
+        }
+
+        if !root.isV2 {
+            // Validate metadata before committing an irreversible database change.
+            _ = try readArchiveMetadata()
+            if let removedRows = try deleteLegacyOnlySessions(root: root) {
+                let identities = Set(removedRows.map(Self.archiveIdentity(for:)))
+                successfullyDeletedIdentities.formUnion(identities)
+                let cleanupRoot = Self.archiveIdentity(for: root)
+                pendingLegacyCleanups[cleanupRoot] = identities
+                try completeLegacyCleanup(for: cleanupRoot)
+                return
+            }
         }
 
         // Validate all rows before invoking the CLI. OpenCode's documented
@@ -179,6 +202,158 @@ public actor OpenCodeSessionProvider: AgentSessionProvider {
     }
 
     // MARK: - Session database
+
+    private func deleteLegacyOnlySessions(root: OpenCodeSessionRow) throws -> [OpenCodeSessionRow]? {
+        let db = try SQLiteDatabase(url: databaseURL, writable: true)
+        try db.execute("PRAGMA foreign_keys = ON")
+        guard try db.query("PRAGMA foreign_keys").first?["foreign_keys"]?.integer == 1 else {
+            throw AgentSessionFailure(message: "无法启用 OpenCode 数据库外键保护，未执行删除。")
+        }
+        try db.execute("BEGIN IMMEDIATE")
+        var committed = false
+        defer { if !committed { try? db.execute("ROLLBACK") } }
+
+        // Recheck provenance under the write lock, including v2 rows that the
+        // tolerant session reader may omit because their directory is invalid.
+        let v2IDs: Set<String>
+        if try db.tableExists("session_v2") {
+            v2IDs = Set(try db.query("SELECT id FROM session_v2").compactMap { $0["id"]?.string })
+        } else {
+            v2IDs = []
+        }
+        guard !root.isV2, !v2IDs.contains(root.id) else { return nil }
+        guard try db.tableExists("session") else {
+            throw AgentSessionFailure(message: "OpenCode 旧会话表不存在，未执行本地删除。")
+        }
+        let legacyRows = try Self.readSessions(table: "session", database: db)
+        guard let currentRoot = legacyRows.first(where: { $0.id == root.id }),
+            currentRoot.directory == root.directory
+        else {
+            throw AgentSessionFailure(message: "OpenCode 旧会话归属已变化，未执行本地删除。")
+        }
+        let candidates = legacyRows.filter {
+            $0.directory == root.directory && !v2IDs.contains($0.id)
+        }
+        var ids: Set<String> = [root.id]
+        var changed = true
+        while changed {
+            changed = false
+            for row in candidates where row.parentID.map(ids.contains) == true {
+                if ids.insert(row.id).inserted { changed = true }
+            }
+        }
+        let removedRows = candidates.filter { ids.contains($0.id) }
+        // Explicitly clean only legacy tables as older schemas may lack FKs.
+        // With real OpenCode FKs enabled, cascades also enforce integrity.
+        let hasMessages = try db.tableExists("message")
+        let hasParts = try db.tableExists("part")
+        let hasTodos = try db.tableExists("todo")
+        let hasShares = try db.tableExists("session_share")
+        for id in ids.sorted() {
+            if hasParts {
+                if hasMessages {
+                    try db.execute(
+                        "DELETE FROM part WHERE message_id IN (SELECT id FROM message WHERE session_id = ?)",
+                        parameters: [id])
+                }
+                if try db.columns(in: "part").contains("session_id") {
+                    try db.execute("DELETE FROM part WHERE session_id = ?", parameters: [id])
+                }
+            }
+            if hasMessages { try db.execute("DELETE FROM message WHERE session_id = ?", parameters: [id]) }
+            if hasTodos { try db.execute("DELETE FROM todo WHERE session_id = ?", parameters: [id]) }
+            if hasShares { try db.execute("DELETE FROM session_share WHERE session_id = ?", parameters: [id]) }
+            try db.execute("DELETE FROM session WHERE id = ?", parameters: [id])
+        }
+        try Task.checkCancellation()
+        try db.execute("COMMIT")
+        committed = true
+        return removedRows
+    }
+
+    private func completeLegacyCleanup(for root: ArchiveIdentity) throws {
+        guard let pending = pendingLegacyCleanups[root] else { return }
+        do {
+            // Read raw IDs, including rows omitted by the tolerant session reader.
+            // Reused IDs permanently leave this old cleanup batch so their new
+            // sidecars and archive state cannot be removed by a later retry.
+            let db = try SQLiteDatabase(url: databaseURL)
+            var liveIDs: Set<String> = []
+            for table in ["session", "session_v2"] where try db.tableExists(table) {
+                liveIDs.formUnion(try db.query("SELECT id FROM \(table)").compactMap { $0["id"]?.string })
+            }
+            let identities = Set(pending.filter { !liveIDs.contains($0.sessionID) })
+            pendingLegacyCleanups[root] = identities
+            guard !identities.isEmpty else {
+                pendingLegacyCleanups.removeValue(forKey: root)
+                return
+            }
+            var failures: [String] = []
+            do {
+                try removeLegacySessionDiffs(sessionIDs: identities.map(\.sessionID))
+            } catch {
+                failures.append("session_diff 文件：\(error.localizedDescription)")
+            }
+            do {
+                var overrides = try readArchiveMetadata()
+                for identity in identities { overrides.removeValue(forKey: identity) }
+                try writeArchiveMetadata(overrides)
+            } catch {
+                failures.append("SessioX 归档状态：\(error.localizedDescription)")
+            }
+            guard failures.isEmpty else {
+                throw AgentSessionFailure(message: failures.joined(separator: "；"))
+            }
+            pendingLegacyCleanups.removeValue(forKey: root)
+        } catch {
+            throw AgentSessionFailure(
+                message: "OpenCode 会话已从数据库删除，但清理失败：\(error.localizedDescription)")
+        }
+    }
+
+    private func removeLegacySessionDiffs(sessionIDs: [String]) throws {
+        // Resolve the trusted database parent, then reject symlinks at each
+        // storage component before inspecting or removing any sidecar file.
+        var directory = databaseURL.deletingLastPathComponent().resolvingSymlinksInPath()
+        for component in ["storage", "session_diff"] {
+            directory.appendPathComponent(component, isDirectory: true)
+            do {
+                let attributes = try FileManager.default.attributesOfItem(atPath: directory.path)
+                guard attributes[.type] as? FileAttributeType == .typeDirectory else {
+                    throw AgentSessionFailure(message: "\(component) 不是普通目录，未清理 sidecar。")
+                }
+            } catch let error as NSError
+                where error.domain == NSCocoaErrorDomain
+                && (error.code == NSFileNoSuchFileError || error.code == NSFileReadNoSuchFileError)
+            {
+                return
+            }
+        }
+        var failures: [String] = []
+        for id in sessionIDs {
+            guard Self.isSafeSessionID(id) else { continue }
+            let file = directory.appendingPathComponent(id + ".json")
+            do {
+                // Remove exact filenames only; absent sidecars are normal.
+                let attributes = try FileManager.default.attributesOfItem(atPath: file.path)
+                guard attributes[.type] as? FileAttributeType == .typeRegular else {
+                    failures.append("\(file.lastPathComponent)：不是普通 sidecar 文件")
+                    continue
+                }
+                try FileManager.default.removeItem(at: file)
+            } catch let error as NSError
+                where error.domain == NSCocoaErrorDomain
+                && (error.code == NSFileNoSuchFileError || error.code == NSFileReadNoSuchFileError)
+            {
+                continue
+            } catch {
+                failures.append("\(file.lastPathComponent)：\(error.localizedDescription)")
+            }
+        }
+        if !failures.isEmpty {
+            throw AgentSessionFailure(message: failures.joined(separator: "；"))
+        }
+    }
 
     private func allSessionRows() throws -> [OpenCodeSessionRow] {
         let db = try SQLiteDatabase(url: databaseURL)
@@ -753,9 +928,11 @@ private enum SQLiteValue: Sendable {
 private final class SQLiteDatabase {
     private var handle: OpaquePointer?
 
-    init(url: URL) throws {
+    init(url: URL, writable: Bool = false) throws {
         var database: OpaquePointer?
-        let result = sqlite3_open_v2(url.path, &database, SQLITE_OPEN_READONLY | SQLITE_OPEN_NOMUTEX, nil)
+        // Never create a missing database, even on the narrow legacy write path.
+        let flags = (writable ? SQLITE_OPEN_READWRITE : SQLITE_OPEN_READONLY) | SQLITE_OPEN_NOMUTEX
+        let result = sqlite3_open_v2(url.path, &database, flags, nil)
         guard result == SQLITE_OK, let database else {
             let message = database.map { String(cString: sqlite3_errmsg($0)) } ?? "SQLite 无法打开数据库"
             if let database { sqlite3_close(database) }
@@ -779,6 +956,10 @@ private final class SQLiteDatabase {
         try query("PRAGMA table_info(\(table))").compactMap { $0["name"]?.string }.reduce(into: Set<String>()) {
             $0.insert($1)
         }
+    }
+
+    func execute(_ sql: String, parameters: [String] = []) throws {
+        _ = try query(sql, parameters: parameters)
     }
 
     func query(_ sql: String, parameters: [String] = []) throws -> [[String: SQLiteValue]] {

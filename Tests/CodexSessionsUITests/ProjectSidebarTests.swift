@@ -91,12 +91,8 @@ final class ProjectSidebarTests: XCTestCase {
                     let removalButton = try XCTUnwrap(removalButtons.first)
                     removalButton.performClick(nil)
                     try await Task.sleep(nanoseconds: 150_000_000)
-                    let confirmation = try XCTUnwrap(window.attachedSheet)
-                    let cancel = try XCTUnwrap(
-                        descendants(in: try XCTUnwrap(confirmation.contentView)).compactMap { $0 as? NSButton }
-                            .first { $0.title == "取消" })
-                    cancel.performClick(nil)
-                    try await Task.sleep(nanoseconds: 150_000_000)
+                    XCTAssertNotNil(store.pendingSessionDeletion)
+                    store.dismissAlert()
                     XCTAssertEqual(store.projects.count, paths.count)
                 }
             }

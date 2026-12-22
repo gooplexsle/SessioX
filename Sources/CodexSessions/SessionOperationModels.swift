@@ -5,7 +5,7 @@ struct SessionDeletionRequest: Identifiable {
     enum Source: Equatable {
         case listedSessions
         case inspectedAttachedThread(detailsID: UUID)
-        case missingOpenCodeProject(path: String)
+        case missingProject(path: String, agent: AgentID)
     }
 
     let id = UUID()
@@ -21,10 +21,18 @@ struct SessionDeletionRequest: Identifiable {
         return false
     }
 
-    var missingOpenCodeProjectPath: String? {
-        guard case .missingOpenCodeProject(let path) = source else { return nil }
+    var missingProjectPath: String? {
+        guard case .missingProject(let path, _) = source else { return nil }
         return path
     }
+
+    var missingProjectAgent: AgentID? {
+        guard case .missingProject(_, let agent) = source else { return nil }
+        return agent
+    }
+
+    // Kept as a source-compatible alias for existing OpenCode project deletion callers.
+    var missingOpenCodeProjectPath: String? { missingProjectPath }
 
     init(session: SessionRecord, connectionID: UUID) {
         self.init(sessions: [session], connectionID: connectionID, isBatch: false, isArchivedBatch: false)
@@ -41,11 +49,11 @@ struct SessionDeletionRequest: Identifiable {
         self.isArchivedBatch = isArchivedBatch
     }
 
-    init(sessions: [SessionRecord], connectionID: UUID, missingOpenCodeProjectPath: String) {
+    init(sessions: [SessionRecord], connectionID: UUID, missingProjectPath: String, agent: AgentID) {
         precondition(!sessions.isEmpty)
         self.sessions = sessions.map(ThreadMetadata.init(session:))
         self.connectionID = connectionID
-        self.source = .missingOpenCodeProject(path: ProjectPath.canonical(missingOpenCodeProjectPath))
+        self.source = .missingProject(path: ProjectPath.canonical(missingProjectPath), agent: agent)
         self.isBatch = false
         self.isArchivedBatch = false
     }

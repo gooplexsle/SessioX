@@ -1,6 +1,6 @@
 # Security and privacy
 
-SessioX is a local macOS application that uses the official Codex App Server and terminal interfaces. It can display and export conversation content and, after confirmation, request permanent session deletion. Treat access to the application and its exports as access to your Codex history.
+SessioX is a local macOS application that uses the official Codex App Server and terminal interfaces. It can display and export conversation content and, after confirmation, permanently delete session data. For OpenCode sessions associated with a missing project directory, SessioX cleans up legacy orphaned records locally and deletes all other records through the OpenCode CLI; these deletions cannot be restored from macOS Trash. Treat access to the application and its exports as access to your Codex history.
 
 ## Reporting a vulnerability
 
@@ -14,7 +14,7 @@ There is no published response deadline or maintained-version support guarantee.
 
 ## Diagnostics and conversation exports
 
-In SessioX 0.0.1 or later, **Help → 导出诊断日志…** saves a local diagnostic snapshot of the current and previous launch, up to 1 MiB in total. The diagnostic log records runtime information, anonymous project statistics, and layout measurements. It is designed to omit raw project names, paths, session IDs, and conversation content. Exporting saves a file to a location you choose; it does not submit a report automatically.
+In SessioX 0.0.1 or later, **Help → 导出诊断日志…** saves a local diagnostic snapshot of the current and previous launch, up to 1 MiB in total. The diagnostic log records runtime information, anonymous project statistics, layout measurements, deletion stages, error types, sidecar item categories and counts, and run-local anonymous tokens. It is designed to omit raw project names, paths, session IDs, filenames, and conversation content. Exporting saves a file to a location you choose; it does not submit a report automatically.
 
 Review the file before sharing it. Timestamps, system information, and usage statistics may still reveal context you prefer to keep private. Diagnostic exports are optional for both bug and security reports.
 

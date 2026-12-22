@@ -115,6 +115,25 @@ final class ProjectSidebarRenderingTests: XCTestCase {
         XCTAssertTrue(text.contains { $0.string.contains("Branch Project") })
         XCTAssertEqual(searchField.stringValue, "")
     }
+
+    @MainActor
+    func testMissingProjectDirectoryIsMarkedForNonDemoProjectsOnly() async throws {
+        let fixture = try SidebarRenderingFixture(demo: false, includeExistingProject: true)
+        defer { fixture.remove() }
+        let reader = SidebarRenderingBranchReader([:])
+        let rendered = SidebarRenderingWindow(store: fixture.store, reader: reader, width: 320, dark: false)
+        defer { rendered.window.close() }
+        try await rendered.waitForBranches(reader, count: fixture.paths.count)
+
+        let text = try rendered.recognizedText()
+        XCTAssertTrue(text.contains { $0.string.contains("Missing Project") })
+        XCTAssertTrue(text.contains { $0.string == "缺失" })
+        XCTAssertTrue(text.contains { $0.string.contains("Existing Project") })
+        XCTAssertEqual(text.filter { $0.string == "缺失" }.count, 1)
+        let missingIndex = try XCTUnwrap(text.firstIndex { $0.string.contains("Missing Project") })
+        let existingIndex = try XCTUnwrap(text.firstIndex { $0.string.contains("Existing Project") })
+        XCTAssertLessThan(missingIndex, existingIndex)
+    }
 }
 
 @MainActor
@@ -122,19 +141,26 @@ private struct SidebarRenderingFixture {
     let directory: URL
     let store: AppStore
     let previousLanguage: AppLanguage
-    let paths = [
-        "/tmp/rendering-projects/Branch Project",
-        "/tmp/rendering-projects/Detached Project",
-        "/tmp/rendering-projects/Plain Project",
-    ]
+    let paths: [String]
 
-    init() throws {
+    init(demo: Bool = true, includeExistingProject: Bool = false) throws {
         previousLanguage = L10n.language
         directory = FileManager.default.temporaryDirectory.appendingPathComponent(
             "SidebarRenderingTests-" + UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        if includeExistingProject {
+            let existingPath = directory.appendingPathComponent("Existing Project")
+            try FileManager.default.createDirectory(at: existingPath, withIntermediateDirectories: true)
+            paths = [existingPath.path, directory.appendingPathComponent("Missing Project").path]
+        } else {
+            paths = [
+                "/tmp/rendering-projects/Branch Project",
+                "/tmp/rendering-projects/Detached Project",
+                "/tmp/rendering-projects/Plain Project",
+            ]
+        }
         store = AppStore(
-            preferencesURL: directory.appendingPathComponent("preferences.json"), demo: true,
+            preferencesURL: directory.appendingPathComponent("preferences.json"), demo: demo,
             agentProviderRegistry: try AgentProviderRegistry(providers: []))
         L10n.setLanguage(.english)
         store.sessions = paths.enumerated().flatMap { projectIndex, path in
